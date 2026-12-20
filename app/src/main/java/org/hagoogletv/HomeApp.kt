@@ -1,0 +1,322 @@
+package org.hagoogletv
+
+import android.app.Application
+import android.content.Intent
+import android.net.LocalServerSocket
+import android.widget.Toast
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+
+class HomeApp : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val vault by lazy { Vault(this) }
+    private var data = JSONObject()
+    private var account: Account? = null
+    var link by mutableStateOf<Link?>(null)
+        private set
+    var online by mutableStateOf(false)
+    var denied by mutableStateOf(false)
+    var demoMode by mutableStateOf(false)
+    private var reported by mutableStateOf(listOf<Thing>())
+    private val lights = LightControls(scope,
+        { id -> reported.find { it.id == id } },
+        { toast("Light change not confirmed") },
+        { if (!visible && !quick && monitor.isEmpty()) sync() })
+    val items by derivedStateOf { lights.display(reported) }
+    var pins by mutableStateOf(listOf<String>())
+        private set
+    var liveCards by mutableStateOf(true)
+        private set
+    var server by mutableStateOf("")
+    var busy by mutableStateOf(true)
+    var issue by mutableStateOf("")
+    var monitor by mutableStateOf("")
+    var corner by mutableIntStateOf(0)
+    var quick by mutableStateOf(false)
+    var shortcut by mutableStateOf<ShortcutService?>(null)
+    var learning by mutableStateOf(false)
+    var learntKey by mutableIntStateOf(0)
+    val shortcutCode get() = learntKey.takeIf { it > 0 } ?: shortcutKeys[shortcutIndex].second
+    val shortcutName get() = shortcutKeys.find { it.second == shortcutCode }?.first ?: "Button $shortcutCode"
+    fun assignShortcut(code: Int) {
+        learntKey = code
+        controls.edit().putInt("button",code).apply()
+        learning = false
+        toast("Shortcut saved · $shortcutName")
+    }
+    fun testMonitor() {
+        monitor = SAMPLE_MONITOR
+        runCatching { startForegroundService(Intent(this,MonitorService::class.java)) }
+            .onFailure { monitor = ""; toast("Overlay permission required") }
+        scope.launch { delay(90_000); if (monitor == SAMPLE_MONITOR) stopMonitor() }
+    }
+    private val controls by lazy { getSharedPreferences("controls",MODE_PRIVATE) }
+    var shortcutIndex by mutableIntStateOf(0)
+    fun nextShortcut() {
+        learntKey = 0
+        controls.edit().remove("button").apply()
+        shortcutIndex = (shortcutIndex+1)%shortcutKeys.size
+        controls.edit().putInt("shortcut",shortcutIndex).apply()
+    }
+    var visible by mutableStateOf(false)
+    var setupCode by mutableStateOf("")
+    var attempt by mutableIntStateOf(0)
+    private var connection: Job? = null
+    private var setup: Job? = null
+    private var listener: LocalServerSocket? = null
+    private val disk = Dispatchers.IO.limitedParallelism(1)
+
+    override fun onCreate() {
+        super.onCreate()
+        learntKey = controls.getInt("button",0)
+        shortcutIndex = controls.getInt("shortcut",0).coerceIn(shortcutKeys.indices)
+        scope.launch {
+            try {
+                data = withContext(disk) { vault.read() }
+                if (data.has("server")) {
+                    account = Account(data.getString("server"),data.getString("key"),data.getBoolean("personal"))
+                    server = account!!.server
+                    corner = data.optInt("corner").coerceIn(0,3)
+                    val a = data.optJSONArray("pins") ?: JSONArray()
+                    pins = (0 until a.length()).map { a.getString(it) }.distinct()
+                    liveCards = data.optBoolean("liveCards",true)
+                    sync()
+                }
+            } catch (_: Exception) { issue = "Could not read the saved session. Please sign in again." }
+            busy = false
+        }
+    }
+
+    private fun save() {
+        if (demoMode || account == null) return
+        val copy = JSONObject(data.toString())
+        scope.launch {
+            try { withContext(disk) { vault.save(copy) } }
+            catch (_: Exception) { toast("Unable to save on this TV") }
+        }
+    }
+
+    fun toast(s: String) = Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
+
+    fun signIn(address: String, user: String, password: String) {
+        if (busy || server.isNotEmpty()) return
+        stopSetup()
+        issue = ""
+        val base = runCatching { serverAddress(address) }.getOrNull()
+        if (base == null || password.isBlank()) {
+            issue = "Enter the server URL including http:// or https:// and sign-in details."
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val a = withContext(Dispatchers.IO) { Account.login(base,user,password) }
+                data = JSONObject().put("server",base).put("key",a.refresh).put("personal",a.personal)
+                account = a
+                server = base
+                save()
+                sync()
+            } catch (_: Denied) {
+                issue = "Sign-in failed. For MFA or single sign-on, use a long-lived token."
+            } catch (_: Exception) { issue = "Cannot reach Home Assistant. Check the URL and network." }
+            finally { busy = false }
+        }
+    }
+
+    // Only opened on request during setup. ADB forwards a one-time abstract socket.
+    // The app never listens on a LAN interface or accepts credentials from intents.
+    fun startSetup() {
+        if (server.isNotEmpty() || busy || setupCode.isNotEmpty()) return
+        val code = SecureRandom().nextInt(90000000) + 10000000
+        val socket = runCatching { LocalServerSocket("ha-google-tv-$code") }.getOrNull()
+            ?: return toast("Unable to start pairing")
+        listener = socket
+        setupCode = code.toString()
+        setup = scope.launch {
+            try {
+                val obj = withContext(Dispatchers.IO) {
+                    socket.accept().use { client ->
+                        check(client.peerCredentials.uid in listOf(0,2000))
+                        client.soTimeout = 5000
+                        val buf = ByteArray(8192)
+                        var n = 0
+                        while (n < buf.size) {
+                            val size = client.inputStream.read(buf,n,buf.size-n)
+                            if (size <= 0) break
+                            n += size
+                            if (buf[n-1] == 10.toByte()) break
+                        }
+                        check(n < buf.size)
+                        JSONObject(String(buf,0,n,Charsets.UTF_8))
+                    }
+                }
+                signIn(obj.getString("server"),obj.string("user"),obj.getString("secret"))
+            } catch (_: Exception) { if (isActive) issue = "Pairing failed. Try again." }
+            finally { if (listener === socket) stopSetup() }
+        }
+        scope.launch { delay(120_000); if (listener === socket) stopSetup() }
+    }
+
+    fun stopSetup() {
+        setup?.cancel()
+        setup = null
+        setupCode = ""
+        val old = listener
+        listener = null
+        if (old != null) scope.launch(Dispatchers.IO) { runCatching { old.close() } }
+    }
+
+    fun openDemo() {
+        issue = ""
+        stopSetup()
+        demoMode = true
+        server = "Sample home"
+        reported = demo()
+        pins = items.take(6).map { it.id }
+        online = true
+    }
+
+    fun signOut() {
+        stopMonitor()
+        val previous = account
+        account = null
+        sync()
+        reported = emptyList()
+        pins = emptyList()
+        liveCards = true
+        server = ""
+        corner = 0
+        data = JSONObject()
+        demoMode = false
+        denied = false
+        online = false
+        issue = ""
+        if (previous != null) scope.launch {
+            withContext(disk) { vault.clear() }
+            runCatching { withContext(Dispatchers.IO) { previous.revoke() } }
+                .onFailure { toast("Signed out locally. Revoke the session in Home Assistant.") }
+        }
+    }
+
+    fun floatCamera(id: String) {
+        if (!online || items.none { it.id == id && it.domain == "camera" && it.available })
+            return toast("Camera unavailable")
+        monitor = id
+        runCatching { startForegroundService(Intent(this,MonitorService::class.java)) }
+            .onFailure { monitor = ""; toast("Cannot start overlay") }
+    }
+
+    fun stopMonitor() {
+        stopService(Intent(this,MonitorService::class.java))
+        monitor = ""
+        sync()
+    }
+
+    fun reconnect() {
+        lights.reset()
+        connection?.cancel()
+        connection = null
+        online = false
+        link = null
+        sync()
+    }
+
+    fun sync() {
+        val a = account
+        if (a == null || (!visible && !quick && monitor.isEmpty() && !lights.busy)) {
+            lights.reset()
+            connection?.cancel()
+            connection = null
+            link = null
+            if (!demoMode) online = false
+            return
+        }
+        if (connection?.isActive == true) return
+        connection = scope.launch {
+            var pause = 1500L
+            denied = false
+            while (isActive) {
+                try {
+                    val token = withContext(Dispatchers.IO) { a.access() }
+                    val client = Link(a,token) { next ->
+                        reported = next
+                        online = true
+                        pause = 1500L
+                    }
+                    link = client
+                    client.run()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Denied) { denied = true; break }
+                catch (_: Exception) { /* Network errors are retried, commands are not. */ }
+                finally { if (isActive) { lights.reset(); online = false; link = null } }
+                delay(pause)
+                pause = minOf(pause*2,30_000L)
+            }
+        }
+    }
+
+    fun pin(id: String) {
+        savePins(if (id in pins) pins-id else pins+id)
+    }
+
+    fun movePin(id: String, delta: Int) {
+        savePins(reorderPins(pins, id, delta, items.map { it.id }.toSet()))
+    }
+
+    fun toggleLiveCards() {
+        liveCards = !liveCards
+        data.put("liveCards",liveCards)
+        save()
+    }
+
+    private fun savePins(next: List<String>) {
+        if (next == pins) return
+        pins = next
+        data.put("pins",JSONArray(next))
+        save()
+    }
+
+    fun changeCorner() {
+        corner = (corner+1)%4
+        data.put("corner",corner)
+        save()
+    }
+    fun rtsp(id: String) = data.optJSONObject("rtsp")?.string(id).orEmpty()
+    fun setRtsp(id: String, url: String) {
+        val map = data.optJSONObject("rtsp") ?: JSONObject()
+        if (url.isBlank()) map.remove(id) else map.put(id,url.trim())
+        data.put("rtsp",map)
+        attempt++
+        save()
+    }
+
+    fun act(id: String, percent: Int? = null) {
+        val t = items.find { it.id == id } ?: return
+        if (!online || !t.available) return toast("Device unavailable")
+        if (t.domain == "light" && !demoMode) {
+            val client = link ?: return
+            if (percent == null || t.dimmable)
+                lights.submit(t,percent) { client.ask(it) }
+            return
+        }
+        val cmd = command(t,percent)
+        if (demoMode) {
+            if (t.scene) { toast("Sample scene activated"); return }
+            reported = items.map {
+                if (it != t) it else t.copy(state = if (!t.on || percent != null) "on" else "off",
+                    brightness = percent ?: t.brightness)
+            }
+            return
+        }
+        val c = link ?: return
+        scope.launch {
+            try {
+                c.ask(cmd)
+                if (t.scene) toast("Started ${t.name}")
+            } catch (_: Exception) { toast("Action not confirmed. Check the device or permissions.") }
+        }
+    }
+}

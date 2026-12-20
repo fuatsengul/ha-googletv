@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name" translatable="false">HA Google TV</string>
+    <string name="shortcut">HA Google TV shortcut</string>
+    <string name="shortcut_help">Opens your home controls over the current picture with the TV key. Requires key filtering. Only the selected shortcut is handled. No screen content is read and no keys are recorded. Enable Display over other apps as well.</string>
+    <style name="Theme.Home" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C1119</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:colorAccent">#72E2C2</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>
