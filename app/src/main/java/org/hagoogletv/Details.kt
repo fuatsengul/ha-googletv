@@ -37,19 +37,19 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,compact: Boolean,hold: () -> Unit,click: () -> Unit) {
+fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,hero: Boolean,hold: () -> Unit,autoPlay: Boolean = false,click: () -> Unit) {
     var image by remember(t.id) { mutableStateOf<Bitmap?>(null) }
     val link = app.link
     var focused by remember(t.id) { mutableStateOf(false) }
     var streaming by remember(t.id) { mutableStateOf(false) }
     var live by remember(t.id) { mutableStateOf(false) }
     val enabled = app.visible && app.online && t.available && show && !app.quick
-    val play = focused && enabled && app.liveCards && t.id != app.monitor && link != null
+    val play = (if (hero) autoPlay else focused) && enabled && app.liveCards && t.id != app.monitor && link != null
     LaunchedEffect(play) {
         streaming = false
         live = false
         if (play) {
-            delay(300)
+            delay(if (hero) 80 else 300)
             streaming = true
         }
     }
@@ -61,9 +61,9 @@ fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,compact: Boolean,h
             delay(10_000)
         }
     }
-    Tile(mod.onFocusChanged { focused = it.isFocused }.height(if (compact) 92.dp else 144.dp),hold = hold,click = click) {
+    Tile(mod.onFocusChanged { focused = it.isFocused }.height(if (hero) 166.dp else 144.dp),hold = hold,click = click) {
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().height(if (compact) 92.dp else 105.dp).background(Color.Black.copy(.35f)),Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(if (hero) 166.dp else 105.dp).background(Color.Black.copy(.35f)),Alignment.Center) {
                 if (streaming && play) key(link,t.id,app.attempt) {
                     AndroidView(factory = { CameraView(it).apply {
                         onLiveChanged = { live = it }
@@ -80,7 +80,7 @@ fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,compact: Boolean,h
                 Label(if (play && live) "● LIVE" else if (bitmap != null) "Snapshot" else t.value,11,White,true,Modifier.align(Alignment.TopStart)
                     .padding(9.dp).background(CanvasColor.copy(.85f),RoundedCornerShape(6.dp)).padding(6.dp,3.dp))
             }
-            val shade = if (compact) Modifier.background(Brush.verticalGradient(
+            val shade = if (hero) Modifier.background(Brush.verticalGradient(
                 listOf(Color.Transparent,Color.Black.copy(.88f)))) else Modifier
             Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(shade)
                 .padding(horizontal = 11.dp,vertical = 8.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -118,6 +118,15 @@ fun Preferences(app: HomeApp, mod: Modifier) {
         }
         Action(if (app.liveCards) "Live camera cards · On" else "Live camera cards · Off",Icons.Rounded.Videocam) {
             app.toggleLiveCards()
+        }
+        if (app.hiddenCameras.isNotEmpty()) {
+            Label("Hidden cameras",14,Mint,true)
+            Label("Hidden only on this TV. Restoring a camera also restores its original pin.",13,Muted)
+            for (id in app.hiddenCameras) key(id) {
+                Action("Restore  ·  "+app.cameraName(id),Icons.Rounded.Visibility) {
+                    app.hideCamera(id,false)
+                }
+            }
         }
         Label("TV shortcut",14,Mint,true)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -245,6 +254,11 @@ fun Details(app: HomeApp,t: Thing,full: Boolean,expand: (Boolean) -> Unit, close
                             if (!app.demoMode && !watching) Action("Source",Icons.Rounded.Settings) {
                                 url = app.rtsp(t.id); edit = true
                             }
+                            if (!watching) Action("Hide",Icons.Rounded.VisibilityOff) {
+                                app.hideCamera(t.id,true)
+                                close()
+                                app.toast("Hidden on this TV. Restore in Settings.")
+                            }
                         }
                     }
                 } else {
@@ -256,15 +270,6 @@ fun Details(app: HomeApp,t: Thing,full: Boolean,expand: (Boolean) -> Unit, close
                     if (stamp != null) Label("Updated $stamp",14,Muted)
                     Label(t.id,13,Muted)
                     val canAct = app.online && t.available && (t.domain == "light" || t.scene || t.switch)
-                    if (canAct && t.dimmable) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            for (level in listOf(10,25,50,75,100)) {
-                                Tile(Modifier.size(78.dp,40.dp),Color(0xff303949),10,click = { app.act(t.id,level) }) {
-                                    Box(Modifier.fillMaxSize(),Alignment.Center) { Label("$level%",15,Sun,true) }
-                                }
-                            }
-                        }
-                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (canAct) Action(if (t.scene) "Run now" else if (t.on) "Turn off" else "Turn on",
                             Icons.Rounded.PowerSettingsNew,mod,true) { app.act(t.id); close() }

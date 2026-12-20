@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalDensity provides Density(scale)) {
                     MaterialTheme(colorScheme = darkColorScheme(primary = Mint,background = CanvasColor)) {
                         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(
-                            Color(0xff122831),CanvasColor,Color(0xff101322))))) {
+                            Color(0xff101722),CanvasColor,Color(0xff1f334a))))) {
                             val secure = !app.demoMode && (app.server.isNotEmpty() || app.setupCode.isEmpty())
                             LaunchedEffect(secure) {
                                 if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -67,10 +67,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() { app.visible = false; app.stopSetup(); app.sync(); super.onStop() }
 }
 
+val Coral = Color(0xffff8678)
 val Mint = Color(0xff89edd0)
-val Muted = Color(0xffa7b6c8)
-val Panel = Color(0xff1a2534)
-val CanvasColor = Color(0xff0c111b)
+val Muted = Color(0xffb4c0d3)
+val Panel = Color(0xff202a3a)
+val CanvasColor = Color(0xff0c1018)
 val Sun = Color(0xffffd383)
 val Ice = Color(0xff8acbff)
 val Violet = Color(0xffc7b2ff)
@@ -99,13 +100,13 @@ fun Tile(modifier: Modifier = Modifier, color: Color = Panel, radius: Int = 14,
 
 @Composable
 fun Action(label: String, icon: ImageVector, modifier: Modifier = Modifier, primary: Boolean = false, click: () -> Unit) {
-    Tile(modifier.height(44.dp),if (primary) Mint else Color(0xff263448),12,click = click) { hot ->
+    Tile(modifier.height(38.dp),if (primary) Mint else Color(0xff263448),12,click = click) { hot ->
         Row(Modifier.fillMaxHeight().background(if (hot) White else Color.Transparent)
-            .padding(horizontal = 16.dp),verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             val tint = if (primary || hot) Ink else White
-            Icon(icon,null,Modifier.size(19.dp),tint)
-            Label(label,15,tint,true)
+            Icon(icon,null,Modifier.size(17.dp),tint)
+            Label(label,13,tint,true)
         }
     }
 }

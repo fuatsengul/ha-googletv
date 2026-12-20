@@ -16,7 +16,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -26,7 +25,7 @@ import kotlin.math.roundToInt
 private data class PanelState(
     val online: Boolean, val monitor: String, val corner: Int, val pins: List<String>,
     val cards: List<Thing>, val server: Boolean, val link: Link?, val live: Boolean,
-    val sourceVersion: Int
+    val sourceVersion: Int, val configured: Boolean, val denied: Boolean
 )
 
 private data class Entry(
@@ -46,10 +45,12 @@ internal class QuickPanel(
     private val scale = resources.displayMetrics.widthPixels / 960f
     private fun px(n: Int) = (scale*n).roundToInt()
     private var editing = false
+    private var slots = emptyList<String>()
+    private val sessionPins = mutableSetOf<String>()
     private var observer: Job? = null
-    private val status = text(11,mint,true)
-    private val heading = text(19,Color.WHITE,true)
-    private val hint = text(12,muted)
+    private val status = text(10,mint,true)
+    private val heading = text(17,Color.WHITE,true)
+    private val hint = text(11,muted)
     private val pane = ScrollView(context)
     private val rows = LinearLayout(context)
     private var targets = listOf<Card>()
@@ -90,14 +91,16 @@ internal class QuickPanel(
 
     private fun state(): PanelState {
         val pinned = app.pins
-        val cards = app.items.filter { it.domain == "camera" || it.domain == "light" || it.id in pinned }
+        val cards = app.items.filter {
+            it.domain == "camera" || it.domain == "light" || it.id in pinned || it.id in sessionPins
+        }
         return PanelState(app.online,app.monitor,app.corner,pinned,cards,
-            app.server.isNotBlank(),app.link,app.liveCards,app.attempt)
+            app.server.isNotBlank(),app.link,app.liveCards,app.attempt,app.pinsConfigured,app.denied)
     }
 
     fun start() {
         observer = app.scope.launch {
-            snapshotFlow { state() }.collect { if (it.server) render(it) else dismiss() }
+            overlayState { state() }.collect { if (it.server) render(it) else dismiss() }
         }
         // Main.immediate can deliver the first snapshot before observer is assigned.
         schedulePreviews()
@@ -159,7 +162,10 @@ internal class QuickPanel(
 
     private fun edit(enabled: Boolean) {
         editing = enabled
-        render(state(),if (enabled) "done" else app.pins.firstOrNull())
+        slots = emptyList()
+        sessionPins.clear()
+        if (enabled) sessionPins.addAll(app.pins)
+        render(state(),if (enabled) "done" else app.pins.firstOrNull() ?: "edit")
     }
 
     private fun activate(row: Card) {
@@ -176,7 +182,7 @@ internal class QuickPanel(
             else -> {
                 val t = app.items.find { it.id == key } ?: return
                 when {
-                    editing -> app.pin(key)
+                    editing -> app.pin(key,slots)
                     !app.online || !t.available -> app.toast("Device unavailable")
                     t.domain == "camera" -> {
                         if (app.monitor != key) app.floatCamera(key)
@@ -194,12 +200,12 @@ internal class QuickPanel(
         val pinned = s.pins.mapNotNull { byId[it] }
         if (editing) {
             add(Entry("done","Done","✓",true))
-            pinned.forEachIndexed { index,t ->
-                add(Entry(t.id,t.name,"‹  ${index+1}  ›",true,t))
-            }
-            for (t in s.cards.sortedBy { it.domain }) {
-                if (t.id !in s.pins && (t.domain == "camera" || t.domain == "light"))
-                    add(Entry(t.id,t.name,"+ "+t.domain.label(),device=t))
+            slots = editorOrder(slots,s.cards,s.pins)
+            val numbers = pinned.mapIndexed { index,t -> t.id to index + 1 }.toMap()
+            for (id in slots) {
+                val t = byId.getValue(id)
+                val number = numbers[id]
+                add(Entry(id,t.name,if (number == null) "＋ Pin" else "✓  $number",number != null,t))
             }
             return@buildList
         }
@@ -207,10 +213,10 @@ internal class QuickPanel(
             add(Entry("corner","Change corner",corners[s.corner],true))
             add(Entry("close","Close camera","×"))
         }
-        val suggested = pinned.isEmpty()
-        val shown = pinned.ifEmpty {
+        val suggested = !s.configured && pinned.isEmpty()
+        val shown = if (suggested) {
             s.cards.filter { it.domain == "camera" }.take(2) + s.cards.filter { it.domain == "light" }.take(2)
-        }
+        } else pinned
         for (t in shown) {
             val camera = t.domain == "camera"
             val watching = s.monitor == t.id
@@ -235,10 +241,11 @@ internal class QuickPanel(
         val initialLoad = targets.firstOrNull()?.entry?.key == "edit" && !editing
         val entries = entries(model)
         status.text = when {
-            !model.online -> "RECONNECTING…"
-            editing -> "OK TO PIN OR UNPIN"
+            editing -> "${entries.count { it.active && it.device != null }} PINNED  ·  AUTO-SAVE"
+            model.denied -> "SIGN IN AGAIN"
+            !model.online -> "CONNECTING…"
             model.monitor.isNotEmpty() -> "FLOATING CAMERA"
-            model.pins.isEmpty() -> "SUGGESTED"
+            !model.configured && model.pins.isEmpty() -> "SUGGESTED"
             else -> "FAVOURITES"
         }
         heading.text = if (editing) "Edit pins" else "Home controls"
@@ -262,8 +269,8 @@ internal class QuickPanel(
                 val row = saved[entry.key] ?: Card(entry)
                 if (rows.getChildAt(index) !== row) {
                     if (row.parent != null) rows.removeView(row)
-                    rows.addView(row,index,LayoutParams(-1,px(if (entry.video) 80 else 34)).apply {
-                        bottomMargin = px(5)
+                    rows.addView(row,index,LayoutParams(-1,px(if (entry.video) 80 else 29)).apply {
+                        bottomMargin = px(4)
                     })
                 }
                 row
@@ -290,7 +297,9 @@ internal class QuickPanel(
         val entry = (findFocus() as? Card)?.entry
         hint.text = when {
             editing && entry?.key in app.pins -> "← Earlier    → Later    ·    OK unpins"
-            editing -> "OK to select    ·    Back to finish"
+            editing && entry?.device != null -> "OK pins this device    ·    Back to finish"
+            editing -> "OK or Back to finish"
+            !app.online -> if (app.denied) "Open dashboard to sign in" else "Waiting for Home Assistant"
             entry?.key == app.monitor -> "Already floating    ·    OK to return"
             app.online && entry?.device?.dimLevel != null -> "← Dim    → Brighten    ·    OK on/off"
             entry?.device?.domain == "camera" -> "OK to float    ·    Back to return"
@@ -317,8 +326,8 @@ internal class QuickPanel(
     private inner class Card(initial: Entry) : FrameLayout(this@QuickPanel.context) {
         var entry = initial
             private set
-        private val name = text(if (initial.video) 13 else 14,Color.WHITE,true)
-        private val detail = text(if (initial.video) 11 else 13,muted,true)
+        private val name = text(if (initial.video) 13 else 12,Color.WHITE,true)
+        private val detail = text(11,muted,true)
         private val base = fill(ink)
         private val bar = ClipDrawable(fill(Color.rgb(117,86,42),0),Gravity.START,ClipDrawable.HORIZONTAL)
         private val border = fill(Color.TRANSPARENT)
@@ -336,7 +345,7 @@ internal class QuickPanel(
             val line = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(px(12),0,px(12),0)
+                setPadding(px(10),0,px(10),0)
             }
             if (preview != null) {
                 addView(preview,FrameLayout.LayoutParams(px(136),px(76),Gravity.START or Gravity.CENTER_VERTICAL)
@@ -414,7 +423,7 @@ internal class QuickPanel(
             view.onLiveChanged = { live ->
                 fallback?.cancel()
                 still.setImageDrawable(null)
-                detail.text = if (live) "● LIVE" else "Connecting…"
+                detail.text = if (live) "● LIVE" else if (app.demoMode) "Demo" else "Connecting…"
                 detail.setTextColor(if (live) mint else muted)
                 val link = app.link
                 if (!live && link != null && !app.demoMode) {

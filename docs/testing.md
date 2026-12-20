@@ -22,7 +22,7 @@ Always test a signed, optimised release too. The native WebRTC library discovers
 
 ## Quick controls with the simulator
 
-- Enable the shortcut and open the panel. With no pins, confirm the simulator receives no camera offers. Select **Edit pins** and pin Garden, Porch and Pendant. Move Pendant earlier with Left and press Back. Check the same order in Overview after restarting the app.
+- Enable the shortcut and open the panel. With no pins, confirm the simulator receives no camera offers. Select **Edit pins** and pin Garden, Porch and Pendant. Move Pendant earlier with Left and press Back. Check the same order in Home after restarting the app.
 - Adjust Pendant with Left and Right. Check the percentage and fill against the simulator log. Hold a direction and check the final value on release. OK should send one power command. Both cameras should continue playing during light updates.
 - Select a camera. Reopen the panel while it floats. Check that the other visible camera starts without moving focus. Try changing corners and closing the floating camera.
 - Pin Studio too. Scroll and focus the third camera, checking that at most two feeds stay connected. Dismiss the panel with no floating monitor and check that all connections close. Turn off **Live camera cards** and check that previews stay closed while manual floating still works.
@@ -30,6 +30,23 @@ Always test a signed, optimised release too. The native WebRTC library discovers
 ### Delayed responses
 
 Run the simulator with `SAMPLE_LIGHT_DELAY=0.45 SAMPLE_STREAM_DELAY=5 .venv/bin/python tools/sample_home.py`. With a stream delay set, the simulator serves a test snapshot too. Check that the panel shows **Snapshot** then **LIVE**. With the pendant on, press OK and immediately press Right three times. Check that it ends at 15%. Rapidly press OK twice and verify it returns to the previous power state. Close the panel immediately after dimming and verify the last level is sent.
+
+## Home and the light controller
+
+1. Pin two sample cameras and a light. Cold-start the app. Check that the navigation rail is collapsed and both camera labels change to **LIVE**.
+2. Select the light with OK. Press Down twice, then Right three times. Verify one off command and a final 15% brightness. Press OK to return to the same tile. Check that both feeds stayed connected.
+3. Select Garden and choose **Hide**. Restart the app, check that Garden is absent from both Home and the panel, then restore it from Settings. Check that its original position returns.
+4. Turn off live cards. Confirm that Home starts no camera streams and manual viewing still works.
+
+## Shortcut after an update
+
+Use the simulator on a dedicated emulator. Its log shows `socket opened` and `socket closed` separately from WebRTC events.
+
+1. Sign in, pin a camera and a light, enable the shortcut and return to the launcher. Install a same-signature update in place. If needed, re-enable the service in Android Accessibility. Do **not** launch the dashboard yet.
+2. Open the shortcut. Wait for live readings and dim a light. Open **Edit pins** and unpin a row. Its checkmark and number should disappear immediately, with focus still on that device. Pin it again, move it and verify the updated numbers before leaving the editor. Back and Done both finish editing.
+3. Clear the last pin, close the panel and reopen it. The panel should stay empty until you choose new pins. Confirm that a restart preserves the change. Pin a camera again.
+4. Close and reopen the panel several times within 90 seconds. With no monitor or dashboard, the stream should close immediately on dismissal and the control socket should stay open. After the last dismissal, wait 90 seconds and check that the socket closes too.
+5. Interrupt the simulator with the panel open. Verify stale lights cannot send commands. Restart the simulator and confirm the same panel recovers without reopening it. Float a feed, reopen the panel and move the camera. The monitor should keep playing when the panel closes.
 
 ## Remote troubleshooting
 

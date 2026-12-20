@@ -35,3 +35,27 @@ fun previewIds(visible: List<String>, focused: String?, floating: String): List<
     (listOfNotNull(focused?.takeIf { it in visible }) + visible)
         .distinct().filterNot { it == floating }.take(if (floating.isEmpty()) 2 else 1)
 
+
+// A toggle must not move the focused device to the other end of the editor.
+// Keep unpinned slots (including sensors) available for undo until Done.
+// Left/Right moves only numbered pins, in their saved order.
+internal fun editorOrder(previous: List<String>, devices: List<Thing>, pins: List<String>): List<String> {
+    val visible = devices.mapTo(mutableSetOf()) { it.id }
+    val numbered = pins.filter { it in visible }
+    val slots = previous.filterTo(linkedSetOf()) { it in visible }
+    slots.addAll(numbered)
+    devices.sortedBy { it.domain }.forEach {
+        if (it.domain == "camera" || it.domain == "light") slots.add(it.id)
+    }
+    val pinned = numbered.toSet()
+    val order = numbered.iterator()
+    return slots.map { if (it in pinned) order.next() else it }
+}
+
+internal fun togglePin(pins: List<String>, id: String, editor: List<String> = emptyList()): List<String> {
+    if (id in pins) return pins - id
+    val position = editor.indexOf(id)
+    if (position < 0) return pins + id
+    val next = editor.drop(position + 1).firstOrNull { it in pins } ?: return pins + id
+    return pins.toMutableList().apply { add(indexOf(next),id) }
+}

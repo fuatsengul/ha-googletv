@@ -21,11 +21,13 @@ The TV stores a refresh token or supplied long-lived token, favourites and optio
 ## Remote controls
 
 - Move Up and Down on the sidebar, then press Right or OK to open a page. Back returns to the sidebar. Back from a room or sensor group first returns to the group list.
-- **Overview** shows a live summary and suggestions until you pin favourites. Hold OK on a device to pin or unpin it. Pins are local to the TV.
+- **Home** shows up to two pinned cameras at the top, then compact controls in pin order. Hold OK on a device to pin or unpin it. Press Left from the first column or Back to expand navigation. Use Right or OK to enter a section.
 - **Rooms** groups entities by Home Assistant area. An entity's area takes precedence over its device's area. Without registry access, entities remain available under Unassigned.
-- **Lights** toggles on/off lights and opens a brightness panel for dimmable lights. **Switches** includes input booleans. **Scenes** includes scripts. Those actions can affect other devices. Confirm their effects in Home Assistant before using them on a shared TV.
+- **Lights** and the other dashboard grids open a small controller when you press OK on a light. Up turns it on, Down turns it off and Left/Right adjust brightness in five-point steps on dimmers. OK or Back closes the controller. **Switches** includes input booleans. **Scenes** includes scripts. Those actions can affect other devices. Confirm their effects in Home Assistant before using them on a shared TV.
 - **Sensors** groups readings and binary sensors by device class. Climate, lock, cover, humidifier and water heater states are read-only under Rooms.
 - **Settings** controls reconnection, sign-out, the floating monitor's corner and overlay permission.
+
+![Light controller in the sample home](docs/light-control.png)
 
 ## Quick controls over other apps
 
@@ -37,7 +39,7 @@ The TV stores a refresh token or supplied long-lived token, favourites and optio
 
 | In the panel | Remote control |
 | --- | --- |
-| Edit pins | **OK** pins or unpins a device. On a numbered pin, **Left/Right** moves it earlier or later. **Done** or **Back** returns to the controls. The order also applies to Overview on this TV. |
+| Edit pins | **OK** pins or unpins a device. On a numbered pin, **Left/Right** moves it earlier or later. **Done** or **Back** returns to the controls. The order also applies to Home on this TV. |
 | Light | **OK** toggles power. On dimmable lights, tap **Left/Right** for 5 percentage points or hold to adjust continuously. The fill shows the requested brightness while Home Assistant catches up. Repeated presses are combined so that each light receives one command at a time. Left stops at 1% and Right from off starts at 5%. |
 | Camera | **OK** floats the camera over playback. Press **TV** again for **Change corner** or **Close camera**, or pick a different camera. |
 | Sensor | Hold **OK** on a sensor in the dashboard to pin its reading to the panel. |
@@ -50,7 +52,11 @@ Android sends key events to the opt-in accessibility service before app delivery
 
 ## Cameras
 
-The Cameras grid and pinned Overview cameras show snapshots that refresh approximately every ten seconds. With live cards enabled, resting focus on a camera starts silent video. Select a camera for the larger player. Audio starts muted. Use **Full screen**, then OK or Back to return. The app does not record video. Loss of frames triggers a reconnect attempt. This viewer cannot guarantee continuous monitoring or alerts.
+In **Cameras**, hold OK to pin a feed. When live cards are enabled, the first two pinned cameras start silently on Home. A floating camera uses one of those two streams. In the Cameras grid, resting focus on a feed starts live video. Other tiles use snapshots refreshed about every ten seconds.
+
+To remove a duplicate, select its feed and choose **Hide**. If it is floating, close the monitor first. This hides only that entity on this TV and keeps its pin order and source address. Use **Settings → Hidden cameras → Restore** to bring it back. The Home Assistant entity and other TVs are unaffected.
+
+Select a camera for the larger player. Audio starts muted. Use **Full screen**, then OK or Back to return. The app does not record video. Loss of frames triggers a reconnect attempt. This viewer cannot guarantee continuous monitoring or alerts.
 
 The default route uses Home Assistant's camera capabilities and WebRTC signalling. The receiver uses local ICE candidates without external STUN or TURN servers. The TV needs a reachable network path to the stream provider, such as go2rtc. HTTPS access to Home Assistant alone does not ensure that the media path works. HLS is a fallback when advertised by the server.
 

@@ -79,6 +79,7 @@ async def auth(r):
 async def ws(r):
     w = web.WebSocketResponse()
     await w.prepare(r)
+    print("socket opened", flush=True)
     await w.send_json({"type": "auth_required"})
     pcs = {}
 
@@ -161,6 +162,7 @@ async def ws(r):
 
                 asyncio.create_task(offer(i, m["offer"], pc))
     finally:
+        print("socket closed", flush=True)
         for pc in pcs.values():
             await pc.close()
     return w

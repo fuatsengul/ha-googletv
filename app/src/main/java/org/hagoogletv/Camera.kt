@@ -13,7 +13,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import androidx.compose.runtime.snapshotFlow
 import androidx.media3.common.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -139,7 +138,8 @@ class CameraView(context: Context) : FrameLayout(context) {
                             onLiveChanged?.invoke(true)
                         }
                     }
-                } catch (e: CancellationException) { throw e }
+                } catch (_: TimeoutCancellationException) { /* Try the next stream route. */ }
+                catch (e: CancellationException) { throw e }
                 catch (_: Exception) { /* Camera URLs and stream errors may contain secrets. */ }
                 finally { if (token == generation) release() }
                 onLiveChanged?.invoke(false)
@@ -179,7 +179,7 @@ class MonitorService : Service() {
                 view = it
             }
             observer = app.scope.launch {
-                snapshotFlow { listOf(app.link,app.online,app.monitor,app.attempt,app.corner,app.visible,app.quick) }.collectLatest {
+                overlayState { listOf(app.link,app.online,app.monitor,app.attempt,app.corner,app.visible,app.quick) }.collectLatest {
                     if (app.monitor.isEmpty()) return@collectLatest
                     wm.updateViewLayout(camera,params())
                     if (camera.tag != it.take(4)) {

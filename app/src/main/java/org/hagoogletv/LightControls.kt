@@ -13,7 +13,7 @@ internal class LightRequest(val before: Thing, val percent: Int?) {
     fun display(actual: Thing): Thing {
         if (!actual.available) return actual
         return actual.copy(state = if (on) "on" else "off",
-            brightness = if (on) percent ?: before.brightness else before.brightness)
+            brightness = percent ?: before.brightness)
     }
 
     fun matches(actual: Thing) = actual.on == on && (percent == null ||

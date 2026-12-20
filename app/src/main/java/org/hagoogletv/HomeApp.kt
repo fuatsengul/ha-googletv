@@ -25,7 +25,18 @@ class HomeApp : Application() {
         { id -> reported.find { it.id == id } },
         { toast("Light change not confirmed") },
         { if (!visible && !quick && monitor.isEmpty()) sync() })
-    val items by derivedStateOf { lights.display(reported) }
+    var hiddenCameras by mutableStateOf(emptySet<String>())
+        private set
+    val items by derivedStateOf { lights.display(visibleDevices(reported,hiddenCameras)) }
+    fun cameraName(id: String) = reported.find { it.id == id }?.name ?: id
+    fun hideCamera(id: String, hidden: Boolean) {
+        if (!id.startsWith("camera.") || (hidden && id == monitor)) return
+        hiddenCameras = if (hidden) hiddenCameras + id else hiddenCameras - id
+        data.put("hiddenCameras",JSONArray(hiddenCameras.toList()))
+        save()
+    }
+    var pinsConfigured by mutableStateOf(false)
+        private set
     var pins by mutableStateOf(listOf<String>())
         private set
     var liveCards by mutableStateOf(true)
@@ -65,6 +76,8 @@ class HomeApp : Application() {
     var setupCode by mutableStateOf("")
     var attempt by mutableIntStateOf(0)
     private var connection: Job? = null
+    private val needsSession get() = visible || quick || monitor.isNotEmpty() || lights.busy
+    private val idle = SessionIdle(scope) { if (!needsSession) disconnect() }
     private var setup: Job? = null
     private var listener: LocalServerSocket? = null
     private val disk = Dispatchers.IO.limitedParallelism(1)
@@ -80,8 +93,11 @@ class HomeApp : Application() {
                     account = Account(data.getString("server"),data.getString("key"),data.getBoolean("personal"))
                     server = account!!.server
                     corner = data.optInt("corner").coerceIn(0,3)
+                    pinsConfigured = data.has("pins")
                     val a = data.optJSONArray("pins") ?: JSONArray()
                     pins = (0 until a.length()).map { a.getString(it) }.distinct()
+                    val hidden = data.optJSONArray("hiddenCameras") ?: JSONArray()
+                    hiddenCameras = (0 until hidden.length()).map { hidden.getString(it) }.toSet()
                     liveCards = data.optBoolean("liveCards",true)
                     sync()
                 }
@@ -175,6 +191,7 @@ class HomeApp : Application() {
         demoMode = true
         server = "Sample home"
         reported = demo()
+        pinsConfigured = true
         pins = items.take(6).map { it.id }
         online = true
     }
@@ -185,7 +202,9 @@ class HomeApp : Application() {
         account = null
         sync()
         reported = emptyList()
+        pinsConfigured = false
         pins = emptyList()
+        hiddenCameras = emptySet()
         liveCards = true
         server = ""
         corner = 0
@@ -215,25 +234,27 @@ class HomeApp : Application() {
         sync()
     }
 
-    fun reconnect() {
+    private fun disconnect() {
+        idle.cancel()
         lights.reset()
         connection?.cancel()
         connection = null
-        online = false
         link = null
+        if (!demoMode) online = false
+    }
+
+    fun reconnect() {
+        disconnect()
         sync()
     }
 
     fun sync() {
-        val a = account
-        if (a == null || (!visible && !quick && monitor.isEmpty() && !lights.busy)) {
-            lights.reset()
-            connection?.cancel()
-            connection = null
-            link = null
-            if (!demoMode) online = false
+        val a = account ?: return disconnect()
+        if (!needsSession) {
+            if (connection?.isActive == true) idle.schedule()
             return
         }
+        idle.cancel()
         if (connection?.isActive == true) return
         connection = scope.launch {
             var pause = 1500L
@@ -252,14 +273,16 @@ class HomeApp : Application() {
                 catch (_: Denied) { denied = true; break }
                 catch (_: Exception) { /* Network errors are retried, commands are not. */ }
                 finally { if (isActive) { lights.reset(); online = false; link = null } }
+                if (!needsSession) break
                 delay(pause)
+                if (!needsSession) break
                 pause = minOf(pause*2,30_000L)
             }
         }
     }
 
-    fun pin(id: String) {
-        savePins(if (id in pins) pins-id else pins+id)
+    fun pin(id: String, editor: List<String> = emptyList()) {
+        savePins(togglePin(pins,id,editor))
     }
 
     fun movePin(id: String, delta: Int) {
@@ -274,6 +297,7 @@ class HomeApp : Application() {
 
     private fun savePins(next: List<String>) {
         if (next == pins) return
+        pinsConfigured = true
         pins = next
         data.put("pins",JSONArray(next))
         save()
@@ -305,7 +329,7 @@ class HomeApp : Application() {
         val cmd = command(t,percent)
         if (demoMode) {
             if (t.scene) { toast("Sample scene activated"); return }
-            reported = items.map {
+            reported = reported.map {
                 if (it != t) it else t.copy(state = if (!t.on || percent != null) "on" else "off",
                     brightness = percent ?: t.brightness)
             }
