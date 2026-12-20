@@ -106,7 +106,7 @@ class ShortcutService : AccessibilityService() {
         catch (_: Exception) { app.toast("Unable to open home controls"); return }
         window = root
         app.quick = true
-        app.sync()
+        app.retryNow()
         keepOpen()
         root.start()
     }

@@ -5,16 +5,30 @@ import android.graphics.BitmapFactory
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 
 fun message(type: String) = JSONObject().put("type",type)
 private typealias Callback = (JSONObject) -> Unit
 
+// Larger responses are refused rather than decoded. Camera stills are a few hundred KB.
+private const val MAX_SNAPSHOT_BYTES = 12L * 1024 * 1024
+
+// Largest power-of-two subsample that still keeps the image at least `target` pixels wide.
+fun snapshotSample(width: Int, target: Int): Int {
+    var sample = 1
+    while (target > 0 && width / (sample * 2) >= target) sample *= 2
+    return sample
+}
+
 // One socket per session. A dropped connection discards all outstanding requests.
-// All dispatch and subscription mutations run on Main. Parse large snapshots off Main.
+// All dispatch and subscription mutations run on Main. Frames are parsed on OkHttp's
+// reader thread and queued without a bound, so a busy UI thread never forces a reconnect.
 class Link(val account: Account, val bearer: String, val update: (List<Thing>) -> Unit) {
-    private val frames = Channel<String>(256)
+    private val frames = Channel<JSONObject>(Channel.UNLIMITED)
+    private val changed = Channel<Unit>(Channel.CONFLATED)
     private lateinit var socket: WebSocket
     private val replies = mutableMapOf<Int,Callback>()
     private val events = mutableMapOf<Int,Callback>()
@@ -31,26 +45,41 @@ class Link(val account: Account, val bearer: String, val update: (List<Thing>) -
     }
 
     // Only the authenticated same-origin proxy is used. Do not cache images on disk.
-    suspend fun snapshot(id: String): Bitmap? = withContext(Dispatchers.IO) {
+    // Home Assistant scales JPEG stills server-side when asked, which saves bandwidth and
+    // decode time. The local subsample keeps memory bounded when a camera ignores the size.
+    suspend fun snapshot(id: String, width: Int = 640): Bitmap? = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url(account.server+"/api/camera_proxy/"+id)
-                .header("Authorization","Bearer "+imageToken()).build()
+            val url = account.server.toHttpUrl().newBuilder().addPathSegments("api/camera_proxy")
+                .addPathSegment(id).addQueryParameter("width",width.toString())
+                .addQueryParameter("height",(width*9/16).toString()).build()
+            val request = Request.Builder().url(url).header("Authorization","Bearer "+imageToken()).build()
             val call = http.newCall(request)
             call.timeout().timeout(6,java.util.concurrent.TimeUnit.SECONDS)
-            call.execute().use {
-                if (!it.isSuccessful) null else BitmapFactory.decodeStream(it.body.byteStream(),null,
-                    BitmapFactory.Options().apply { inSampleSize = 2 })
+            val bytes = call.execute().use {
+                if (!it.isSuccessful || it.body.contentLength() > MAX_SNAPSHOT_BYTES) return@withContext null
+                val source = it.body.source()
+                if (source.request(MAX_SNAPSHOT_BYTES + 1)) return@withContext null
+                source.buffer.readByteArray()
             }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply {
+                inSampleSize = snapshotSample(bounds.outWidth,width)
+            })
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
+        catch (_: OutOfMemoryError) { null }
     }
 
     private var seq = 0
     private val registry = Registry()
-    private val states = mutableMapOf<String,Thing>()
+    private val store = EntityStore()
+    // Area-resolved copies, reused between publishes so unchanged entities keep their identity.
+    private val located = mutableMapOf<String,Thing>()
     private var orderedIds: List<String>? = null
-    private var dirty = false
     private var received = false
+    private fun changed() { changed.trySend(Unit) }
     private fun send(obj: JSONObject): Int {
         val id = ++seq
         if (!socket.send(obj.put("id",id).toString())) throw IOException()
@@ -90,32 +119,23 @@ class Link(val account: Account, val bearer: String, val update: (List<Thing>) -
     private fun loadRegistry(kind: String) {
         val req = send(message("config/${kind}_registry/list"))
         replies[req] = { response ->
-            response.optJSONArray("result")?.let { registry.read(kind,it); dirty = true }
+            response.optJSONArray("result")?.let { registry.read(kind,it); located.clear(); changed() }
         }
     }
 
+    // subscribe_entities sends the full state once, then compact differences. That is far less
+    // traffic than state_changed events, which repeat both old and new states with every attribute.
     private fun start() {
-        subscribe(message("subscribe_events").put("event_type","state_changed")) { event ->
-            val data = event.optJSONObject("data") ?: return@subscribe
-            val key = data.string("entity_id")
-            val t = data.optJSONObject("new_state")?.let(::parseThing)
-            if (t != null) {
-                val previous = states.put(key,t)
-                if (previous?.name != t.name) orderedIds = null
-                if (previous != t) dirty = true
-            } else if (states.remove(key) != null) {
-                orderedIds = null
-                dirty = true
+        subscribe(message("subscribe_entities")) { event ->
+            if (event.string("type") == "error") throw Denied()
+            var any = !received
+            store.apply(event) { id, before, after ->
+                any = true
+                located.remove(id)
+                if (before?.name != after?.name) orderedIds = null
             }
-        }
-        val req = send(message("get_states"))
-        replies[req] = { result ->
-            if (!result.optBoolean("success")) throw Denied()
-            states.clear()
-            orderedIds = null
             received = true
-            for (row in result.getJSONArray("result").objects()) parseThing(row)?.let { states[it.id] = it }
-            dirty = true
+            if (any) changed()
         }
         for (kind in listOf("area","device","entity")) {
             loadRegistry(kind)
@@ -129,27 +149,29 @@ class Link(val account: Account, val bearer: String, val update: (List<Thing>) -
         val request = Request.Builder().url(account.server+"/api/websocket").build()
         socket = http.newWebSocket(request,object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (frames.trySend(text).isFailure) frames.close()
+                val m = try { JSONObject(text) } catch (_: JSONException) { frames.close(); return }
+                frames.trySend(m)
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { frames.close() }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { frames.close() }
         })
-        val ticker = launch {
-            while (isActive) {
+        // Coalesce bursts of events into one publish. Sleeps while nothing changes.
+        val publisher = launch {
+            for (signal in changed) {
                 delay(120)
-                if (received && dirty) {
-                    dirty = false
-                    // A sensor tick or dimmer echo should not sort the whole home again.
-                    val ids = orderedIds ?: states.values.sortedBy { it.name.lowercase() }
-                        .map { it.id }.also { orderedIds = it }
-                    update(ids.mapNotNull { states[it]?.let(registry::locate) })
-                }
+                changed.tryReceive()
+                if (!received) continue
+                // A sensor tick or dimmer echo should not sort the whole home again.
+                val ids = orderedIds ?: store.things.values.sortedBy { it.name.lowercase() }
+                    .map { it.id }.also { orderedIds = it }
+                update(ids.mapNotNull { id ->
+                    located[id] ?: store.things[id]?.let(registry::locate)?.also { located[id] = it }
+                })
             }
         }
         val timeout = launch { delay(25_000); if (!received) frames.close() }
         try {
-            for (raw in frames) {
-                val m = withContext(Dispatchers.Default) { JSONObject(raw) }
+            for (m in frames) {
                 val id = m.optInt("id")
                 when (m.string("type")) {
                     "auth_required" -> socket.send(message("auth").put("access_token",bearer).toString())
@@ -162,9 +184,9 @@ class Link(val account: Account, val bearer: String, val update: (List<Thing>) -
                 }
             }
         } finally {
-            timeout.cancel(); ticker.cancel()
+            timeout.cancel(); publisher.cancel()
             socket.close(1000,null)
-            frames.close()
+            frames.close(); changed.close()
             replies.values.toList().forEach { runCatching { it(JSONObject()) } }
             replies.clear(); events.clear()
         }

@@ -6,9 +6,13 @@ import android.os.Looper
 import org.json.JSONObject
 import org.webrtc.*
 import org.webrtc.PeerConnection.*
+import java.util.concurrent.Executors
 
 private object Engine {
     val egl by lazy { EglBase.create() }
+    // PeerConnection.dispose() waits for transports and the hardware decoder to shut down.
+    // Run it in order on one background thread so moving focus between cameras stays smooth.
+    val disposer = Executors.newSingleThreadExecutor { Thread(it,"rtc-dispose").apply { isDaemon = true } }
     private var instance: PeerConnectionFactory? = null
     fun factory(context: Context): PeerConnectionFactory {
         instance?.let { return it }
@@ -117,9 +121,12 @@ class Rtc(private val link: Link, private val id: String, private val renderer: 
 
     fun close() {
         closed = true
+        handler.removeCallbacksAndMessages(null)
         link.unsubscribe(sub)
-        peer?.dispose()
+        val pc = peer
         peer = null
+        // Frames still in flight are dropped by the released renderer and the stale generation.
         renderer.release()
+        if (pc != null) Engine.disposer.execute { runCatching { pc.dispose() } }
     }
 }

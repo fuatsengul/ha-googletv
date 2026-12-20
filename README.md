@@ -56,7 +56,7 @@ In **Cameras**, hold OK to pin a feed. When live cards are enabled, the first tw
 
 To remove a duplicate, select its feed and choose **Hide**. If it is floating, close the monitor first. This hides only that entity on this TV and keeps its pin order and source address. Use **Settings → Hidden cameras → Restore** to bring it back. The Home Assistant entity and other TVs are unaffected.
 
-Select a camera for the larger player. Audio starts muted. Use **Full screen**, then OK or Back to return. The app does not record video. Loss of frames triggers a reconnect attempt. This viewer cannot guarantee continuous monitoring or alerts.
+Select a camera for the larger player. Audio starts muted. Use **Full screen**, then OK or Back to return. The app does not record video. Loss of frames triggers a reconnect attempt. Repeated failures back off to at most one attempt every 30 seconds. This viewer cannot guarantee continuous monitoring or alerts.
 
 The default route uses Home Assistant's camera capabilities and WebRTC signalling. The receiver uses local ICE candidates without external STUN or TURN servers. The TV needs a reachable network path to the stream provider, such as go2rtc. HTTPS access to Home Assistant alone does not ensure that the media path works. HLS is a fallback when advertised by the server.
 
@@ -66,7 +66,7 @@ For a camera with a direct route, **Source** accepts an optional RTSP address. T
 
 ## Build and test
 
-Use JDK 21, the Android SDK with platform 37.2, and the Gradle wrapper. Set `ANDROID_HOME` or create an ignored `local.properties` with `sdk.dir`. The app targets Android TV 10 or later.
+Use JDK 21, the Android SDK with platform 37.2, and the Gradle wrapper. Set `ANDROID_HOME` or create an ignored `local.properties` with `sdk.dir`. The app targets Android TV 10 or later. APKs contain ARM code only (`arm64-v8a`, `armeabi-v7a`), so use an ARM emulator image.
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
@@ -83,6 +83,7 @@ See [Testing without a real home](docs/testing.md) for a local WebSocket and Web
 | --- | --- |
 | Account.kt | Sign-in, refresh and encrypted settings |
 | Link.kt | Home Assistant WebSocket events and request lifecycle |
+| Entities.kt | Applies `subscribe_entities` states and differences |
 | Model.kt | Area resolution, state interpretation and allowed actions |
 | HomeApp.kt | Connection lifecycle, pairing and per-TV preferences |
 | Dashboard.kt, Details.kt, MainActivity.kt | Remote navigation, device controls and setup |

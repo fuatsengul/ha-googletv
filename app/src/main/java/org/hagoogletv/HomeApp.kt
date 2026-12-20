@@ -3,15 +3,23 @@ package org.hagoogletv
 import android.app.Application
 import android.content.Intent
 import android.net.LocalServerSocket
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 
 class HomeApp : Application() {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // A failed background task must not take down the dashboard, panel or monitor.
+    // Release builds log only the type, because messages can contain stream URLs.
+    private val failures = CoroutineExceptionHandler { _, e ->
+        if (BuildConfig.DEBUG) Log.e("HaGoogleTv","Background task failed",e)
+        else Log.e("HaGoogleTv","Background task failed: "+e.javaClass.name)
+    }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + failures)
     private val vault by lazy { Vault(this) }
     private var data = JSONObject()
     private var account: Account? = null
@@ -76,6 +84,7 @@ class HomeApp : Application() {
     var setupCode by mutableStateOf("")
     var attempt by mutableIntStateOf(0)
     private var connection: Job? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     private val needsSession get() = visible || quick || monitor.isNotEmpty() || lights.busy
     private val idle = SessionIdle(scope) { if (!needsSession) disconnect() }
     private var setup: Job? = null
@@ -137,6 +146,8 @@ class HomeApp : Application() {
                 sync()
             } catch (_: Denied) {
                 issue = "Sign-in failed. For MFA or single sign-on, use a long-lived token."
+            } catch (_: Redirected) {
+                issue = "The server redirected the request. Enter the final address, for example https:// instead of http://."
             } catch (_: Exception) { issue = "Cannot reach Home Assistant. Check the URL and network." }
             finally { busy = false }
         }
@@ -214,7 +225,7 @@ class HomeApp : Application() {
         online = false
         issue = ""
         if (previous != null) scope.launch {
-            withContext(disk) { vault.clear() }
+            runCatching { withContext(disk) { vault.clear() } }
             runCatching { withContext(Dispatchers.IO) { previous.revoke() } }
                 .onFailure { toast("Signed out locally. Revoke the session in Home Assistant.") }
         }
@@ -228,8 +239,9 @@ class HomeApp : Application() {
             .onFailure { monitor = ""; toast("Cannot start overlay") }
     }
 
+    // MonitorService watches this value and stops itself. Calling stopService() before the
+    // service has reached startForeground() makes Android kill the whole app.
     fun stopMonitor() {
-        stopService(Intent(this,MonitorService::class.java))
         monitor = ""
         sync()
     }
@@ -248,6 +260,12 @@ class HomeApp : Application() {
         sync()
     }
 
+    // Skip the remaining back-off when the viewer opens the dashboard or the panel.
+    fun retryNow() {
+        sync()
+        if (connection?.isActive == true && !online) wake.trySend(Unit)
+    }
+
     fun sync() {
         val a = account ?: return disconnect()
         if (!needsSession) {
@@ -260,6 +278,7 @@ class HomeApp : Application() {
             var pause = 1500L
             denied = false
             while (isActive) {
+                wake.tryReceive()
                 try {
                     val token = withContext(Dispatchers.IO) { a.access() }
                     val client = Link(a,token) { next ->
@@ -274,7 +293,7 @@ class HomeApp : Application() {
                 catch (_: Exception) { /* Network errors are retried, commands are not. */ }
                 finally { if (isActive) { lights.reset(); online = false; link = null } }
                 if (!needsSession) break
-                delay(pause)
+                withTimeoutOrNull(pause) { wake.receive() }
                 if (!needsSession) break
                 pause = minOf(pause*2,30_000L)
             }
@@ -326,7 +345,7 @@ class HomeApp : Application() {
                 lights.submit(t,percent) { client.ask(it) }
             return
         }
-        val cmd = command(t,percent)
+        val cmd = runCatching { command(t,percent) }.getOrNull() ?: return toast("Not supported")
         if (demoMode) {
             if (t.scene) { toast("Sample scene activated"); return }
             reported = reported.map {

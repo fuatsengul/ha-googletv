@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 
 from aiohttp import web
 from aiortc import (
@@ -37,6 +38,11 @@ def state(id, name, value, **kw):
         "state": value,
         "attributes": dict(friendly_name=name, **kw),
     }
+
+
+def compressed(s):
+    """The subscribe_entities form of a state, as Home Assistant sends it."""
+    return {"s": s["state"], "a": s["attributes"], "c": "", "lc": time.time()}
 
 
 states = [
@@ -82,6 +88,8 @@ async def ws(r):
     print("socket opened", flush=True)
     await w.send_json({"type": "auth_required"})
     pcs = {}
+    sub = None
+    dimmed = {}
 
     async def offer(i, sdp, pc):
         await asyncio.sleep(stream_delay)
@@ -122,36 +130,48 @@ async def ws(r):
                 result = []
             if k == "camera/capabilities":
                 result = {"frontend_stream_types": ["web_rtc"]}
-            if k == "subscribe_events" and m["event_type"] == "state_changed":
+            if k == "subscribe_entities":
                 sub = i
             if k == "call_service":
                 await asyncio.sleep(service_delay)
                 thing = next(
                     s for s in states if s["entity_id"] == m["target"]["entity_id"]
                 )
+                key = thing["entity_id"]
+                attributes = thing["attributes"]
                 thing["state"] = m["service"][5:]
-                if "brightness_pct" in m["service_data"]:
-                    thing["attributes"]["brightness"] = round(
+                added = {"s": thing["state"], "lc": time.time()}
+                diff = {"+": added}
+                # Mirror a real light: brightness disappears while off and returns on.
+                if thing["state"] == "off" and "brightness" in attributes:
+                    dimmed[key] = attributes.pop("brightness")
+                    diff["-"] = {"a": ["brightness"]}
+                elif "brightness_pct" in m["service_data"]:
+                    attributes["brightness"] = round(
                         m["service_data"]["brightness_pct"] * 2.55
                     )
-                print("action", thing["entity_id"], thing["state"], m["service_data"], flush=True)
-                await w.send_json(
-                    {
-                        "id": sub,
-                        "type": "event",
-                        "event": {
-                            "data": {
-                                "entity_id": thing["entity_id"],
-                                "new_state": thing,
-                            }
-                        },
-                    }
-                )
+                    added["a"] = {"brightness": attributes["brightness"]}
+                elif thing["state"] == "on" and key in dimmed:
+                    attributes["brightness"] = dimmed.pop(key)
+                    added["a"] = {"brightness": attributes["brightness"]}
+                print("action", key, thing["state"], m["service_data"], flush=True)
+                if sub is not None:
+                    await w.send_json(
+                        {"id": sub, "type": "event", "event": {"c": {key: diff}}}
+                    )
             if k == "unsubscribe_events" and m["subscription"] in pcs:
                 await pcs.pop(m["subscription"]).close()
             await w.send_json(
                 {"id": i, "type": "result", "success": True, "result": result}
             )
+            if k == "subscribe_entities":
+                await w.send_json(
+                    {
+                        "id": i,
+                        "type": "event",
+                        "event": {"a": {s["entity_id"]: compressed(s) for s in states}},
+                    }
+                )
             if k == "camera/webrtc/offer":
                 pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
                 pcs[i] = pc

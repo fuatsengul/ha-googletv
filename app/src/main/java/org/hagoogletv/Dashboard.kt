@@ -74,8 +74,14 @@ fun Thing.tint() = when {
 
 @Composable
 private fun Clock(app: HomeApp) {
-    var now by remember { mutableStateOf(LocalTime.now()) }
-    LaunchedEffect(Unit) { while(true) { delay(5000); now = LocalTime.now() } }
+    var now by remember { mutableStateOf(LocalTime.now().withSecond(0).withNano(0)) }
+    // Wake once per minute, just after it turns over.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_050L - System.currentTimeMillis() % 60_000L)
+            now = LocalTime.now().withSecond(0).withNano(0)
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         Box(Modifier.size(7.dp).background(if (app.online) Mint else Sun,CircleShape))
         Label(when {
@@ -191,25 +197,30 @@ fun Dashboard(app: HomeApp) {
             val start = Modifier.focusRequester(first)
             if (page == Page.Settings) Preferences(app,start)
             else {
-                val groups = when (page) {
-                    Page.Rooms -> list.groupBy { it.room.ifEmpty { "Unassigned" } }.toSortedMap()
-                    Page.Sensors -> list.filter { it.sensor }.groupBy {
-                        it.kind.ifEmpty { if (it.domain == "binary_sensor") "other_binary" else "other" }.label()
-                    }.toSortedMap()
-                    else -> emptyMap()
+                // Sensor updates arrive several times a second. Only regroup when the list changes.
+                val groups = remember(list,page) {
+                    when (page) {
+                        Page.Rooms -> list.groupBy { it.room.ifEmpty { "Unassigned" } }.toSortedMap()
+                        Page.Sensors -> list.filter { it.sensor }.groupBy {
+                            it.kind.ifEmpty { if (it.domain == "binary_sensor") "other_binary" else "other" }.label()
+                        }.toSortedMap()
+                        else -> emptyMap()
+                    }
                 }
                 val dashboard = page == Page.Home
                 val overview = remember(list,app.pins,app.liveCards) { overviewItems(list,app.pins,app.liveCards) }
                 val topVisible by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex == 0 } }
-                val cards = when (page) {
-                    Page.Rooms,Page.Sensors -> groupContents(groups, group)
-                    Page.Cameras -> list.filter { it.domain == "camera" }
-                    Page.Lights -> list.filter { it.domain == "light" }
-                    Page.Switches -> list.filter { it.switch }
-                    Page.Scenes -> list.filter { it.scene }
-                    else -> overview.devices
+                val cards = remember(list,page,group,groups,overview) {
+                    when (page) {
+                        Page.Rooms,Page.Sensors -> groupContents(groups, group)
+                        Page.Cameras -> list.filter { it.domain == "camera" }
+                        Page.Lights -> list.filter { it.domain == "light" }
+                        Page.Switches -> list.filter { it.switch }
+                        Page.Scenes -> list.filter { it.scene }
+                        else -> overview.devices
+                    }
                 }
-                val weather = list.firstOrNull { it.domain == "weather" && it.available }
+                val weather = remember(list) { list.firstOrNull { it.domain == "weather" && it.available } }
                 val columns = if (dashboard || page == Page.Lights || page == Page.Switches) 4 else 3
                 val grouped = group == null && groups.isNotEmpty()
                 val empty = !dashboard && !grouped && cards.isEmpty()

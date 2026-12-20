@@ -24,6 +24,10 @@ import kotlinx.coroutines.flow.collectLatest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.webrtc.SurfaceViewRenderer
 
+// Back off when a feed keeps failing so a misconfigured camera does not flood
+// Home Assistant and go2rtc with offers. A feed that delivered frames resets it.
+fun retryDelay(failures: Int): Long = (2400L shl (failures - 1).coerceIn(0,4)).coerceAtMost(30_000L)
+
 class CameraView(context: Context) : FrameLayout(context) {
     private val notice = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -88,6 +92,7 @@ class CameraView(context: Context) : FrameLayout(context) {
             val routes = if (direct.isNotBlank()) listOf("rtsp") else
                 listOf("web_rtc","hls").filter { it in types }.ifEmpty { listOf("hls") }
             var i = 0
+            var failures = 0
             while (isActive) {
                 val route = routes[i++ % routes.size]
                 last = 0
@@ -141,11 +146,13 @@ class CameraView(context: Context) : FrameLayout(context) {
                 } catch (_: TimeoutCancellationException) { /* Try the next stream route. */ }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { /* Camera URLs and stream errors may contain secrets. */ }
+                catch (_: LinkageError) { /* The native WebRTC library is unavailable on this TV. */ }
                 finally { if (token == generation) release() }
+                failures = if (last != 0L) 1 else failures + 1
                 onLiveChanged?.invoke(false)
                 notice.text = "Feed lost · Retrying…"
                 notice.visibility = View.VISIBLE
-                delay(2400)
+                delay(retryDelay(failures))
             }
         }
     }
@@ -158,37 +165,51 @@ class MonitorService : Service() {
     private val wm get() = getSystemService(WindowManager::class.java)
     private var view: CameraView? = null
     private var observer: Job? = null
+    private var shown = ""
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun promote() {
+        val channel = "monitor"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel,"Camera monitor",NotificationManager.IMPORTANCE_LOW))
+        val stop = PendingIntent.getService(this,0,Intent(this,javaClass).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
+        startForeground(1,Notification.Builder(this,channel).setSmallIcon(R.drawable.icon)
+            .setContentTitle("Camera monitor active").setOngoing(true)
+            .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
+    }
+
+    // Android kills the app if a service started with startForegroundService() stops before
+    // calling startForeground(), so promote first and only then decide whether to stay.
+    // stopSelf(startId) keeps the service when a newer float request is already queued.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop" || !Settings.canDrawOverlays(this) || app.monitor.isEmpty()) {
-            stopSelf()
+        val promoted = runCatching { promote() }.isSuccess
+        if (intent?.action == "stop" || !promoted || !Settings.canDrawOverlays(this)) app.monitor = ""
+        if (app.monitor.isEmpty()) {
+            if (!promoted) app.toast("Unable to display camera over other apps")
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         try {
-            val channel = "monitor"
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(channel,"Camera monitor",NotificationManager.IMPORTANCE_LOW))
-            val stop = PendingIntent.getService(this,0,Intent(this,javaClass).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
-            startForeground(1,Notification.Builder(this,channel).setSmallIcon(R.drawable.icon)
-                .setContentTitle("Camera monitor active").setOngoing(true)
-                .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
             observer?.cancel()
             val camera = view ?: CameraView(this).also {
                 wm.addView(it,params())
                 view = it
             }
             observer = app.scope.launch {
-                overlayState { listOf(app.link,app.online,app.monitor,app.attempt,app.corner,app.visible,app.quick) }.collectLatest {
-                    if (app.monitor.isEmpty()) return@collectLatest
-                    wm.updateViewLayout(camera,params())
-                    if (camera.tag != it.take(4)) {
-                        camera.tag = it.take(4)
-                        camera.start(app,app.monitor)
+                try {
+                    overlayState { listOf(app.link,app.online,app.monitor,app.attempt,app.corner,app.visible,app.quick) }.collectLatest {
+                        if (app.monitor.isEmpty()) { stopSelf(startId); return@collectLatest }
+                        wm.updateViewLayout(camera,params())
+                        if (camera.tag != it.take(4)) {
+                            camera.tag = it.take(4)
+                            shown = app.monitor
+                            camera.start(app,app.monitor)
+                        }
                     }
-                }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { app.toast("Camera overlay closed"); app.monitor = ""; stopSelf() }
             }
-        } catch (_: Exception) { app.toast("Unable to display camera over other apps"); stopSelf() }
+        } catch (_: Exception) { app.toast("Unable to display camera over other apps"); app.monitor = ""; stopSelf() }
         return START_NOT_STICKY
     }
 
@@ -206,9 +227,10 @@ class MonitorService : Service() {
     }
     override fun onDestroy() {
         observer?.cancel()
-        view?.let { it.stop(); wm.removeViewImmediate(it) }
+        view?.let { it.stop(); runCatching { wm.removeViewImmediate(it) } }
         view = null
-        app.monitor = ""
+        // A newer float request may already be queued for a fresh instance. Leave it alone.
+        if (shown.isNotEmpty() && app.monitor == shown) app.monitor = ""
         app.sync()
         super.onDestroy()
     }

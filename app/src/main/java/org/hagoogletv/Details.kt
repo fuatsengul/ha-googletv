@@ -57,7 +57,7 @@ fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,hero: Boolean,hold
         image = null
         if (!enabled || live || link == null) return@LaunchedEffect
         while (isActive) {
-            image = link.snapshot(t.id)
+            image = link.snapshot(t.id,if (hero) 960 else 640)
             delay(10_000)
         }
     }

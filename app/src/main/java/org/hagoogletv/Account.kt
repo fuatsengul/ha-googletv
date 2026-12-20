@@ -20,14 +20,26 @@ val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(fals
     .pingInterval(20,TimeUnit.SECONDS).build()
 
 class Denied : Exception()
+// Redirects are never followed, so credentials cannot leave the configured origin.
+class Redirected : Exception()
+
+// Separate a refused sign-in from an unreachable or misconfigured server.
+internal fun authStatus(code: Int) {
+    when (code) {
+        in 200..299 -> return
+        in 300..399 -> throw Redirected()
+        400, 401, 403 -> throw Denied()
+        else -> throw java.io.IOException("HTTP $code")
+    }
+}
+
 class Account(val server: String, val refresh: String, val personal: Boolean) {
     private val client get() = "$server/"
     private fun token(form: FormBody.Builder): JSONObject {
         val req = Request.Builder().url("$server/auth/token")
             .post(form.add("client_id",client).build()).build()
         return http.newCall(req).execute().use {
-            if (it.code in listOf(400,401,403)) throw Denied()
-            check(it.isSuccessful)
+            authStatus(it.code)
             JSONObject(it.body.string())
         }
     }
@@ -35,11 +47,16 @@ class Account(val server: String, val refresh: String, val personal: Boolean) {
     fun access() = if (personal) refresh else token(FormBody.Builder()
         .add("grant_type","refresh_token").add("refresh_token",refresh)).getString("access_token")
 
+    // /auth/revoke is current. The /auth/token form is kept for older servers.
     fun revoke() {
         if (personal) return
-        val req = Request.Builder().url("$server/auth/token")
+        val current = Request.Builder().url("$server/auth/revoke")
+            .post(FormBody.Builder().add("token",refresh).build()).build()
+        val ok = http.newCall(current).execute().use { it.isSuccessful }
+        if (ok) return
+        val legacy = Request.Builder().url("$server/auth/token")
             .post(FormBody.Builder().add("token",refresh).add("action","revoke").build()).build()
-        http.newCall(req).execute().use { check(it.isSuccessful) }
+        http.newCall(legacy).execute().use { check(it.isSuccessful) }
     }
 
     companion object {
@@ -52,7 +69,7 @@ class Account(val server: String, val refresh: String, val personal: Boolean) {
                     val req = Request.Builder().url("$server/auth/login_flow$path")
                         .post(data.put("client_id",client).toString().toRequestBody("application/json".toMediaType())).build()
                     return http.newCall(req).execute().use {
-                        if (!it.isSuccessful) throw Denied()
+                        authStatus(it.code)
                         JSONObject(it.body.string())
                     }
                 }
@@ -67,7 +84,7 @@ class Account(val server: String, val refresh: String, val personal: Boolean) {
             }
             if (account.personal) {
                 val req = Request.Builder().url("$server/api/").header("Authorization","Bearer ${account.refresh}").build()
-                http.newCall(req).execute().use { if (!it.isSuccessful) throw Denied() }
+                http.newCall(req).execute().use { authStatus(it.code) }
             }
             return account
         }

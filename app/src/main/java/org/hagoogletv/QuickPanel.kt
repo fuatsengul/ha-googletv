@@ -430,7 +430,7 @@ internal class QuickPanel(
                     fallback = app.scope.launch {
                         delay(1800)
                         while (isActive) {
-                            val bitmap = link.snapshot(entry.key)
+                            val bitmap = link.snapshot(entry.key,320)
                             still.setImageBitmap(bitmap)
                             detail.text = if (bitmap == null) "Retrying…" else "Snapshot"
                             delay(4000)

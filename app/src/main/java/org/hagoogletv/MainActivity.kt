@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as HomeApp
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Secure from the first frame. Composition relaxes this only for the demo and pairing code.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val scale = minOf(constraints.maxWidth/960f,constraints.maxHeight/540f)
@@ -63,7 +65,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() { super.onStart(); app.visible = true; app.sync() }
+    override fun onStart() { super.onStart(); app.visible = true; app.retryNow() }
     override fun onStop() { app.visible = false; app.stopSetup(); app.sync(); super.onStop() }
 }
 

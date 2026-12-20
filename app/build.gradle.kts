@@ -12,6 +12,8 @@ android {
         targetSdk = 36
         versionCode = 6
         versionName = "0.3.1"
+        // TVs and the Apple silicon emulators are ARM. x86 only added about 29 MB of WebRTC code.
+        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }

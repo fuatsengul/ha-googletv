@@ -2,7 +2,7 @@
 
 **Explore demo** provides sample content without any connection. To exercise the network, player and reconnect code, a developer can instead run the small Python simulator on a trusted computer. It binds to loopback, imitates a subset of the Home Assistant API and generates a moving colour field. It accepts dummy credentials and has no authentication. Never use real credentials with it.
 
-Use a fresh emulator or a separate debug build for this test. Pick the intended device with `adb -s SERIAL` when more than one device is connected.
+Use a fresh emulator or a separate debug build for this test. The APK has no x86 code, so the emulator needs an ARM system image. Pick the intended device with `adb -s SERIAL` when more than one device is connected.
 
 ```sh
 python3 -m venv .venv
