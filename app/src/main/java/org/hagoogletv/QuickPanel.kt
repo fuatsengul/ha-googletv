@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private data class PanelState(
-    val online: Boolean, val monitor: String, val corner: Int, val pins: List<String>,
+    val online: Boolean, val monitors: List<Monitor>, val pins: List<String>,
     val cards: List<Thing>, val server: Boolean, val link: Link?, val live: Boolean,
     val sourceVersion: Int, val configured: Boolean, val denied: Boolean
 )
@@ -47,6 +47,9 @@ internal class QuickPanel(
     private var editing = false
     private var slots = emptyList<String>()
     private val sessionPins = mutableSetOf<String>()
+    // Retain a stopped camera's row until dismissal. Repeated OK presses stay
+    // on that camera and a live preview cannot restart it immediately.
+    private val monitorSlots = linkedMapOf<String,String>()
     private var observer: Job? = null
     private val status = text(10,mint,true)
     private val heading = text(17,Color.WHITE,true)
@@ -94,7 +97,7 @@ internal class QuickPanel(
         val cards = app.items.filter {
             it.domain == "camera" || it.domain == "light" || it.id in pinned || it.id in sessionPins
         }
-        return PanelState(app.online,app.monitor,app.corner,pinned,cards,
+        return PanelState(app.online,app.monitors,pinned,cards,
             app.server.isNotBlank(),app.link,app.liveCards,app.attempt,app.pinsConfigured,app.denied)
     }
 
@@ -145,6 +148,16 @@ internal class QuickPanel(
                 val row = findFocus() as? Card ?: return super.dispatchKeyEvent(event)
                 val entry = row.entry
                 val delta = if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                if (entry.key.startsWith("monitor/")) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        val now = SystemClock.uptimeMillis()
+                        if (event.repeatCount == 0 || now - lastStep >= 95) {
+                            lastStep = now
+                            app.resizeMonitor(entry.key.substringAfter('/'),delta)
+                        }
+                    }
+                    return true
+                }
                 val move = editing && entry.key in app.pins
                 if (!move && (editing || entry.device?.dimLevel == null)) return true
                 if (event.action == KeyEvent.ACTION_DOWN) {
@@ -170,23 +183,25 @@ internal class QuickPanel(
 
     private fun activate(row: Card) {
         val key = row.entry.key
-        when (key) {
+        when (key.substringBefore('/')) {
             "done" -> edit(false)
             "edit" -> edit(true)
             "open" -> {
                 dismiss()
                 context.startActivity(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            "corner" -> app.changeCorner()
-            "close" -> app.stopMonitor()
+            "monitor" -> {
+                val id = key.substringAfter('/')
+                if (id in app.floating) app.cycleMonitor(id) else app.floatCamera(id)
+            }
+            "close" -> app.stopMonitor(key.substringAfter('/'))
             else -> {
                 val t = app.items.find { it.id == key } ?: return
                 when {
                     editing -> app.pin(key,slots)
                     !app.online || !t.available -> app.toast("Device unavailable")
                     t.domain == "camera" -> {
-                        if (app.monitor != key) app.floatCamera(key)
-                        dismiss()
+                        if (app.floatCamera(key)) dismiss()
                     }
                     t.domain == "light" -> app.act(key)
                     else -> app.toast("Open the dashboard for details")
@@ -209,28 +224,40 @@ internal class QuickPanel(
             }
             return@buildList
         }
-        if (s.monitor.isNotEmpty()) {
-            add(Entry("corner","Change corner",corners[s.corner],true))
-            add(Entry("close","Close camera","×"))
+        val floating = s.monitors.associateBy { it.id }
+        if (SAMPLE_MONITOR !in floating) monitorSlots.remove(SAMPLE_MONITOR)
+        for (id in floating.keys) {
+            monitorSlots[id] = byId[id]?.name ?: monitorSlots[id] ?:
+                if (id == SAMPLE_MONITOR) "Test monitor" else "Camera"
+        }
+        for ((id,name) in monitorSlots) {
+            val window = floating[id]
+            val value = window?.let { "${corners[it.corner]} · ${it.percent}%" } ?: "Off"
+            add(Entry("monitor/"+id,name,value,window != null))
+        }
+        for (window in s.monitors) {
+            val name = byId[window.id]?.name ?: "monitor"
+            add(Entry("close/"+window.id,"Close · $name","×"))
         }
         val suggested = !s.configured && pinned.isEmpty()
         val shown = if (suggested) {
-            s.cards.filter { it.domain == "camera" }.take(2) + s.cards.filter { it.domain == "light" }.take(2)
+            s.cards.filter { it.domain == "camera" && it.id !in monitorSlots }.take(2) + s.cards.filter { it.domain == "light" }.take(2)
         } else pinned
         for (t in shown) {
             val camera = t.domain == "camera"
-            val watching = s.monitor == t.id
+            if (t.id in monitorSlots) continue
+            val full = floating.size >= MAX_MONITORS
             val value = when {
                 !s.online -> "Offline"
                 !t.available -> "Unavailable"
-                watching -> "Floating"
+                camera && full -> "Limit reached"
                 camera -> "Float"
                 t.dimLevel != null && t.on -> "${t.dimLevel}%"
                 else -> t.value
             }
             // Never auto-open an unpinned feed from suggestions.
-            add(Entry(t.id,t.name,value,watching || t.on,t,
-                camera && !suggested && s.live && !watching && t.available && s.online))
+            add(Entry(t.id,t.name,value,t.on,t,
+                camera && !suggested && s.live && !full && t.available && s.online))
         }
         add(Entry("edit","Edit pins","＋"))
         add(Entry("open","Open dashboard","›"))
@@ -244,7 +271,7 @@ internal class QuickPanel(
             editing -> "${entries.count { it.active && it.device != null }} PINNED  ·  AUTO-SAVE"
             model.denied -> "SIGN IN AGAIN"
             !model.online -> "CONNECTING…"
-            model.monitor.isNotEmpty() -> "FLOATING CAMERA"
+            model.monitors.isNotEmpty() -> "${model.monitors.size} FLOATING  ·  OK CYCLES CORNERS + OFF"
             !model.configured && model.pins.isEmpty() -> "SUGGESTED"
             else -> "FAVOURITES"
         }
@@ -299,8 +326,14 @@ internal class QuickPanel(
             editing && entry?.key in app.pins -> "← Earlier    → Later    ·    OK unpins"
             editing && entry?.device != null -> "OK pins this device    ·    Back to finish"
             editing -> "OK or Back to finish"
+            entry?.key?.startsWith("monitor/") == true -> {
+                val window = app.monitors.find { it.id == entry.key.substringAfter('/') }
+                if (window == null) "OK to float again    ·    Back to return"
+                else "← → Resize    ·    OK → ${window.nextLabel}"
+            }
+            entry?.key?.startsWith("close/") == true -> "OK closes this camera"
             !app.online -> if (app.denied) "Open dashboard to sign in" else "Waiting for Home Assistant"
-            entry?.key == app.monitor -> "Already floating    ·    OK to return"
+            entry?.device?.domain == "camera" && app.monitors.size >= MAX_MONITORS -> "Close a floating camera first"
             app.online && entry?.device?.dimLevel != null -> "← Dim    → Brighten    ·    OK on/off"
             entry?.device?.domain == "camera" -> "OK to float    ·    Back to return"
             else -> "Back to return    ·    ${app.shortcutName} to close"
@@ -318,7 +351,7 @@ internal class QuickPanel(
                 minOf(it.bottom,pane.scrollY + pane.height) - maxOf(it.top,pane.scrollY) >= it.height / 4
         }
         val priority = visible.sortedByDescending { it.playing }
-        val ids = previewIds(priority.map { it.entry.key },(findFocus() as? Card)?.entry?.key,app.monitor)
+        val ids = previewIds(priority.map { it.entry.key },(findFocus() as? Card)?.entry?.key,app.floating)
         targets.filter { it.entry.key !in ids }.forEach { it.stopVideo() }
         visible.filter { it.entry.key in ids }.forEach { it.playVideo() }
     }
@@ -357,7 +390,7 @@ internal class QuickPanel(
                 line.addView(name,LinearLayout.LayoutParams(-1,-2))
                 line.addView(detail,LinearLayout.LayoutParams(-1,-2).apply { topMargin = px(4) })
             } else {
-                detail.maxWidth = px(98)
+                detail.maxWidth = px(if (initial.key.startsWith("monitor/")) 112 else 98)
                 line.addView(name,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd = px(5) })
                 line.addView(detail)
             }

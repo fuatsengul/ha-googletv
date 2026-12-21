@@ -44,7 +44,8 @@ fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,hero: Boolean,hold
     var streaming by remember(t.id) { mutableStateOf(false) }
     var live by remember(t.id) { mutableStateOf(false) }
     val enabled = app.visible && app.online && t.available && show && !app.quick
-    val play = (if (hero) autoPlay else focused) && enabled && app.liveCards && t.id != app.monitor && link != null
+    val play = (if (hero) autoPlay else focused) && enabled && app.liveCards && t.id !in app.floating &&
+        app.monitors.size < MAX_MONITORS && link != null
     LaunchedEffect(play) {
         streaming = false
         live = false
@@ -77,7 +78,7 @@ fun Preview(app: HomeApp,t: Thing,mod: Modifier,show: Boolean,hero: Boolean,hold
                 val bitmap = image
                 if (bitmap != null && !live) Image(bitmap.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale = ContentScale.Crop)
                 else if (!streaming || !play) Icon(Icons.Rounded.Videocam,null,Modifier.size(34.dp),Muted)
-                Label(if (play && live) "● LIVE" else if (bitmap != null) "Snapshot" else t.value,11,White,true,Modifier.align(Alignment.TopStart)
+                Label(if (t.id in app.floating) "Floating" else if (play && live) "● LIVE" else if (bitmap != null) "Snapshot" else t.value,11,White,true,Modifier.align(Alignment.TopStart)
                     .padding(9.dp).background(CanvasColor.copy(.85f),RoundedCornerShape(6.dp)).padding(6.dp,3.dp))
             }
             val shade = if (hero) Modifier.background(Brush.verticalGradient(
@@ -108,10 +109,10 @@ fun Preferences(app: HomeApp, mod: Modifier) {
             }
         }
         HorizontalDivider(color=Muted.copy(.18f))
-        Label("Floating camera",14,Mint,true)
-        Label("Pin a silent camera above other apps. Return here to stop it. Some apps block overlays.",15,Muted,lines=2)
+        Label("Floating cameras",14,Mint,true)
+        Label("Float up to two cameras. Left/Right resizes. OK cycles through four corners, then Off. Choose the same corner to pair them.",15,Muted,lines=2)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Action(corners[app.corner],Icons.Rounded.OpenWith) { app.changeCorner() }
+            Action("Default · "+corners[app.corner],Icons.Rounded.OpenWith) { app.changeCorner() }
             Action(if (allowed) "Overlay allowed" else "Allow overlay",Icons.Rounded.PictureInPicture) {
                 requestOverlay(context)
             }
@@ -144,7 +145,7 @@ fun Preferences(app: HomeApp, mod: Modifier) {
             Action("Open panel",Icons.Rounded.Dashboard) {
                 app.shortcut?.preview() ?: app.toast("Enable the shortcut in Accessibility first")
             }
-            if (app.monitor.isEmpty()) Action("Test monitor",Icons.Rounded.PictureInPicture) {
+            if (app.monitors.isEmpty()) Action("Test monitor",Icons.Rounded.PictureInPicture) {
                 if (Settings.canDrawOverlays(app)) app.testMonitor() else requestOverlay(context)
             }
         }
@@ -199,7 +200,8 @@ fun Details(app: HomeApp,t: Thing,full: Boolean,expand: (Boolean) -> Unit, close
     var audio by remember { mutableStateOf(false) }
     val first = remember(edit,full) { FocusRequester() }
     val mod = Modifier.focusRequester(first)
-    val watching = app.monitor == t.id
+    val watching = t.id in app.floating
+    val atLimit = !watching && app.monitors.size >= MAX_MONITORS
     fun dismiss() {
         when {
             full -> expand(false)
@@ -229,28 +231,30 @@ fun Details(app: HomeApp,t: Thing,full: Boolean,expand: (Boolean) -> Unit, close
                 } else if (camera) {
                     Box(if (full) Modifier.fillMaxSize().focusRequester(first).clickable { expand(false) }
                         else Modifier.fillMaxWidth().height(258.dp).clip(RoundedCornerShape(12.dp)),Alignment.Center) {
-                        if (watching) Label("Showing in floating monitor",17,Muted)
-                        else if (app.visible) key(app.link,app.online,app.attempt,audio) {
+                        if (watching) Label("Already floating · Manage to resize or move",16,Muted)
+                        else if (atLimit) Label("Both windows are in use. Close one to watch this feed.",16,Muted)
+                        else if (app.visible && !app.quick) key(app.link,app.online,app.attempt,audio) {
                             AndroidView(factory = { CameraView(it).apply { start(app,t.id,audio) } },
                                 modifier = Modifier.fillMaxSize(),onRelease = { it.stop() },update = {})
                         }
                     }
                     if (!full) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!watching) Action("Full screen",Icons.Rounded.Fullscreen,mod,true) { expand(true) }
-                            Action(if (watching) "Stop monitor" else "Float",Icons.Rounded.PictureInPicture,
-                                if (watching) mod else Modifier) {
+                            if (watching || atLimit) Action("Manage",Icons.Rounded.Tune,mod,true) {
+                                close()
+                                app.managingMonitors = true
+                            } else Action("Full screen",Icons.Rounded.Fullscreen,mod,true) { expand(true) }
+                            if (!atLimit) Action(if (watching) "Stop monitor" else "Float",Icons.Rounded.PictureInPicture) {
                                 when {
-                                    watching -> app.stopMonitor()
+                                    watching -> { app.stopMonitor(t.id); close() }
                                     !Settings.canDrawOverlays(app) -> requestOverlay(context)
                                     !app.online || !t.available -> app.toast("Camera unavailable")
                                     else -> {
-                                        app.floatCamera(t.id)
-                                        close()
+                                        if (app.floatCamera(t.id)) close()
                                     }
                                 }
                             }
-                            if (!watching) Action(if (audio) "Mute" else "Audio",if (audio) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp) { audio = !audio }
+                            if (!watching && !atLimit) Action(if (audio) "Mute" else "Audio",if (audio) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp) { audio = !audio }
                             if (!app.demoMode && !watching) Action("Source",Icons.Rounded.Settings) {
                                 url = app.rtsp(t.id); edit = true
                             }

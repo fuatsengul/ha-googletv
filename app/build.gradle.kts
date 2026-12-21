@@ -10,8 +10,8 @@ android {
         applicationId = "org.hagoogletv"
         minSdk = 29
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = 8
+        versionName = "0.4.1"
         // TVs and the Apple silicon emulators are ARM. x86 only added about 29 MB of WebRTC code.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }

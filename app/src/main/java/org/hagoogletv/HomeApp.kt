@@ -32,13 +32,13 @@ class HomeApp : Application() {
     private val lights = LightControls(scope,
         { id -> reported.find { it.id == id } },
         { toast("Light change not confirmed") },
-        { if (!visible && !quick && monitor.isEmpty()) sync() })
+        { if (!visible && !quick && monitors.isEmpty()) sync() })
     var hiddenCameras by mutableStateOf(emptySet<String>())
         private set
     val items by derivedStateOf { lights.display(visibleDevices(reported,hiddenCameras)) }
     fun cameraName(id: String) = reported.find { it.id == id }?.name ?: id
     fun hideCamera(id: String, hidden: Boolean) {
-        if (!id.startsWith("camera.") || (hidden && id == monitor)) return
+        if (!id.startsWith("camera.") || (hidden && id in floating)) return
         hiddenCameras = if (hidden) hiddenCameras + id else hiddenCameras - id
         data.put("hiddenCameras",JSONArray(hiddenCameras.toList()))
         save()
@@ -52,7 +52,13 @@ class HomeApp : Application() {
     var server by mutableStateOf("")
     var busy by mutableStateOf(true)
     var issue by mutableStateOf("")
-    var monitor by mutableStateOf("")
+    var monitors by mutableStateOf(emptyList<Monitor>())
+        private set
+    val floating by derivedStateOf { monitors.map { it.id }.toSet() }
+    var monitorRequest = 0L
+        private set
+    var managingMonitors by mutableStateOf(false)
+    var detailOpen by mutableStateOf(false)
     var corner by mutableIntStateOf(0)
     var quick by mutableStateOf(false)
     var shortcut by mutableStateOf<ShortcutService?>(null)
@@ -67,10 +73,12 @@ class HomeApp : Application() {
         toast("Shortcut saved · $shortcutName")
     }
     fun testMonitor() {
-        monitor = SAMPLE_MONITOR
-        runCatching { startForegroundService(Intent(this,MonitorService::class.java)) }
-            .onFailure { monitor = ""; toast("Overlay permission required") }
-        scope.launch { delay(90_000); if (monitor == SAMPLE_MONITOR) stopMonitor() }
+        if (monitors.isNotEmpty() || !startMonitor(SAMPLE_MONITOR)) return
+        val request = monitorRequest
+        scope.launch {
+            delay(90_000)
+            if (request == monitorRequest && SAMPLE_MONITOR in floating) stopMonitor(SAMPLE_MONITOR)
+        }
     }
     private val controls by lazy { getSharedPreferences("controls",MODE_PRIVATE) }
     var shortcutIndex by mutableIntStateOf(0)
@@ -85,7 +93,7 @@ class HomeApp : Application() {
     var attempt by mutableIntStateOf(0)
     private var connection: Job? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
-    private val needsSession get() = visible || quick || monitor.isNotEmpty() || lights.busy
+    private val needsSession get() = visible || quick || monitors.isNotEmpty() || lights.busy
     private val idle = SessionIdle(scope) { if (!needsSession) disconnect() }
     private var setup: Job? = null
     private var listener: LocalServerSocket? = null
@@ -231,20 +239,57 @@ class HomeApp : Application() {
         }
     }
 
-    fun floatCamera(id: String) {
-        if (!online || items.none { it.id == id && it.domain == "camera" && it.available })
-            return toast("Camera unavailable")
-        monitor = id
-        runCatching { startForegroundService(Intent(this,MonitorService::class.java)) }
-            .onFailure { monitor = ""; toast("Cannot start overlay") }
+    fun floatCamera(id: String): Boolean {
+        if (!online || items.none { it.id == id && it.domain == "camera" && it.available }) {
+            toast("Camera unavailable")
+            return false
+        }
+        if (SAMPLE_MONITOR in floating) stopMonitor(SAMPLE_MONITOR)
+        return startMonitor(id)
     }
 
-    // MonitorService watches this value and stops itself. Calling stopService() before the
-    // service has reached startForeground() makes Android kill the whole app.
-    fun stopMonitor() {
-        monitor = ""
+    private fun startMonitor(id: String): Boolean {
+        if (id in floating) return true
+        val next = nextMonitor(monitors,id,corner,data.optJSONObject("layouts"))
+        if (next == null) {
+            toast("Close one floating camera first")
+            return false
+        }
+        val request = monitorRequest + 1
+        val intent = Intent(this,MonitorService::class.java).putExtra("request",request)
+        try {
+            startForegroundService(intent)
+        } catch (_: Exception) {
+            toast("Cannot start overlay")
+            return false
+        }
+        monitorRequest = request
+        monitors = monitors + next
+        sync()
+        return true
+    }
+
+    // Promote the service before stopping it, even on an immediate close.
+    fun stopMonitor(id: String? = null) {
+        monitors = if (id == null) emptyList() else monitors.filterNot { it.id == id }
         sync()
     }
+
+    private fun updateMonitor(id: String, change: (Monitor) -> Monitor?) {
+        val previous = monitors.find { it.id == id } ?: return
+        val next = change(previous)
+        if (previous == next) return
+        if (next == null) stopMonitor(id)
+        else monitors = monitors.map { if (it.id == id) next else it }
+        if (id == SAMPLE_MONITOR) return
+        val layouts = data.optJSONObject("layouts") ?: JSONObject()
+        (next ?: previous.restart()).saveTo(layouts)
+        data.put("layouts",layouts)
+        save()
+    }
+
+    fun resizeMonitor(id: String, direction: Int) = updateMonitor(id) { it.resize(direction) }
+    fun cycleMonitor(id: String) = updateMonitor(id) { it.advance() }
 
     private fun disconnect() {
         idle.cancel()

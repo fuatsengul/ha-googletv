@@ -27,6 +27,14 @@ Always test a signed, optimised release too. The native WebRTC library discovers
 - Select a camera. Reopen the panel while it floats. Check that the other visible camera starts without moving focus. Try changing corners and closing the floating camera.
 - Pin Studio too. Scroll and focus the third camera, checking that at most two feeds stay connected. Dismiss the panel with no floating monitor and check that all connections close. Turn off **Live camera cards** and check that previews stay closed while manual floating still works.
 
+### Two floating cameras
+
+1. Pin Garden and Porch in the simulator. Float Garden, reopen the TV panel, then select Porch. With fresh settings, verify both moving feeds are side by side at the top right with a small gap. At 1080p the gap should be 12 pixels.
+2. Open the panel. On the first camera’s size row press Right four times, then press Down and Left three times. Starting from 28%, the saved widths should be 36% and 22%. On Porch, press OK to visit bottom right, bottom left and top left. Verify no reconnects in the simulator log. The hint should now show **OK → Off**. Press OK to stop Porch. Check the row stays focused and reads **Off** without reopening a preview. Garden should keep playing. Press OK to restart Porch at top right with its saved width.
+3. Enlarge both to 46%. Move them to the same corner and check that they fit side by side beside the open panel, aligned at the top or bottom. Dismiss the panel and verify both return to 46% with the gap intact. Repeat for all four corners. Try Studio with two windows already open and confirm neither is replaced.
+4. In the dashboard open **Floating**. Resize one window and close the other. The remaining stream should keep playing. Verify **Close both** with two feeds. Relaunch the app and check that streams do not start as floating windows by themselves. Float the same cameras in reverse order to check their saved sizes.
+5. Interrupt the simulator. Check that both windows indicate the outage and reconnect after restart. Close one while offline and verify that only the remaining camera reconnects.
+
 ### Delayed responses
 
 Run the simulator with `SAMPLE_LIGHT_DELAY=0.45 SAMPLE_STREAM_DELAY=5 .venv/bin/python tools/sample_home.py`. With a stream delay set, the simulator serves a test snapshot too. Check that the panel shows **Snapshot** then **LIVE**. With the pendant on, press OK and immediately press Right three times. Check that it ends at 15%. Rapidly press OK twice and verify it returns to the previous power state. Close the panel immediately after dimming and verify the last level is sent.

@@ -142,6 +142,13 @@ fun Dashboard(app: HomeApp) {
     val list = app.items
     val things = remember(list) { list.associateBy { it.id } }
     val detail = things[selected]
+    DisposableEffect(detail?.id) {
+        app.detailOpen = detail != null
+        onDispose { app.detailOpen = false }
+    }
+    DisposableEffect(Unit) {
+        onDispose { app.managingMonitors = false }
+    }
     fun enter() {
         scope.launch {
             if (grid.firstVisibleItemIndex != 0) grid.scrollToItem(0)
@@ -188,8 +195,10 @@ fun Dashboard(app: HomeApp) {
                     Label(subtitle.uppercase(),10,Coral,true)
                     Label(group ?: page.title,24,White,true)
                 }
-                if (app.monitor.isNotEmpty()) {
-                    Action("Stop monitor",Icons.Rounded.Close) { app.stopMonitor() }
+                if (app.monitors.isNotEmpty()) {
+                    Action("Floating · ${app.monitors.size}",Icons.Rounded.PictureInPicture) {
+                        app.managingMonitors = true
+                    }
                     Spacer(Modifier.width(16.dp))
                 }
                 Clock(app)
@@ -277,6 +286,7 @@ fun Dashboard(app: HomeApp) {
         Box(Modifier.onFocusChanged { if (it.hasFocus) fromNav = true }.focusGroup()) {
             Nav(page,fromNav,rail,::open,::enter)
         }
+        if (app.managingMonitors) MonitorControls(app)
         if (detail != null) {
             if (detail.domain == "light" && detail.available) LightPad(app,detail) { selected = null }
             else Details(app,detail,fullscreen,{ fullscreen = it },{ selected = null; fullscreen = false })
@@ -287,7 +297,7 @@ fun Dashboard(app: HomeApp) {
 @Composable
 private fun OverviewTop(app: HomeApp, cameras: List<Thing>, list: List<Thing>, weather: Thing?,
                         first: Modifier, show: Boolean, open: (Page) -> Unit, select: (String) -> Unit) {
-    val live = previewIds(cameras.filter { it.available }.map { it.id },null,app.monitor)
+    val live = previewIds(cameras.filter { it.available }.map { it.id },null,app.floating)
     val hasCameras = cameras.isNotEmpty()
     val lights = list.count { it.domain == "light" && it.on }
     val count = list.count { it.domain == "camera" && it.available }

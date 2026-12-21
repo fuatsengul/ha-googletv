@@ -31,9 +31,9 @@ fun dimStep(level: Int, direction: Int): Int {
 }
 
 // The focused camera wins over other visible cards. Never decode the floating feed twice.
-fun previewIds(visible: List<String>, focused: String?, floating: String): List<String> =
+fun previewIds(visible: List<String>, focused: String?, floating: Set<String>): List<String> =
     (listOfNotNull(focused?.takeIf { it in visible }) + visible)
-        .distinct().filterNot { it == floating }.take(if (floating.isEmpty()) 2 else 1)
+        .distinct().filterNot { it in floating }.take((MAX_MONITORS - floating.size).coerceAtLeast(0))
 
 
 // A toggle must not move the focused device to the other end of the editor.

@@ -1,16 +1,10 @@
 package org.hagoogletv
 
-import android.app.*
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
-import android.graphics.PixelFormat
-import android.os.IBinder
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.media3.common.*
@@ -20,7 +14,6 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collectLatest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.webrtc.SurfaceViewRenderer
 
@@ -159,79 +152,3 @@ class CameraView(context: Context) : FrameLayout(context) {
 }
 
 const val SAMPLE_MONITOR = "local_test_pattern"
-val corners = listOf("Top right","Bottom right","Bottom left","Top left")
-class MonitorService : Service() {
-    private val app get() = application as HomeApp
-    private val wm get() = getSystemService(WindowManager::class.java)
-    private var view: CameraView? = null
-    private var observer: Job? = null
-    private var shown = ""
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun promote() {
-        val channel = "monitor"
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(channel,"Camera monitor",NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this,0,Intent(this,javaClass).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
-        startForeground(1,Notification.Builder(this,channel).setSmallIcon(R.drawable.icon)
-            .setContentTitle("Camera monitor active").setOngoing(true)
-            .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
-    }
-
-    // Android kills the app if a service started with startForegroundService() stops before
-    // calling startForeground(), so promote first and only then decide whether to stay.
-    // stopSelf(startId) keeps the service when a newer float request is already queued.
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val promoted = runCatching { promote() }.isSuccess
-        if (intent?.action == "stop" || !promoted || !Settings.canDrawOverlays(this)) app.monitor = ""
-        if (app.monitor.isEmpty()) {
-            if (!promoted) app.toast("Unable to display camera over other apps")
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        try {
-            observer?.cancel()
-            val camera = view ?: CameraView(this).also {
-                wm.addView(it,params())
-                view = it
-            }
-            observer = app.scope.launch {
-                try {
-                    overlayState { listOf(app.link,app.online,app.monitor,app.attempt,app.corner,app.visible,app.quick) }.collectLatest {
-                        if (app.monitor.isEmpty()) { stopSelf(startId); return@collectLatest }
-                        wm.updateViewLayout(camera,params())
-                        if (camera.tag != it.take(4)) {
-                            camera.tag = it.take(4)
-                            shown = app.monitor
-                            camera.start(app,app.monitor)
-                        }
-                    }
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { app.toast("Camera overlay closed"); app.monitor = ""; stopSelf() }
-            }
-        } catch (_: Exception) { app.toast("Unable to display camera over other apps"); app.monitor = ""; stopSelf() }
-        return START_NOT_STICKY
-    }
-
-    private fun params(): WindowManager.LayoutParams {
-        val width = resources.displayMetrics.widthPixels * 28/100
-        return WindowManager.LayoutParams(width,width*9/16,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.OPAQUE).apply {
-            gravity = listOf(Gravity.TOP or Gravity.END,Gravity.BOTTOM or Gravity.END,
-                Gravity.BOTTOM or Gravity.START,Gravity.TOP or Gravity.START)[if (app.quick && app.corner < 2) 3-app.corner else if (app.visible && !app.quick) 1 else app.corner]
-            x = width/18
-            y = width/18
-            title = "HA camera monitor"
-        }
-    }
-    override fun onDestroy() {
-        observer?.cancel()
-        view?.let { it.stop(); runCatching { wm.removeViewImmediate(it) } }
-        view = null
-        // A newer float request may already be queued for a fresh instance. Leave it alone.
-        if (shown.isNotEmpty() && app.monitor == shown) app.monitor = ""
-        app.sync()
-        super.onDestroy()
-    }
-}

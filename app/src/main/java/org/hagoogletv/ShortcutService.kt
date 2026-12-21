@@ -95,7 +95,7 @@ class ShortcutService : AccessibilityService() {
 
     private fun show() {
         val root = QuickPanel(this,app,::keepOpen,::dismiss)
-        val params = WindowManager.LayoutParams(px(280),WindowManager.LayoutParams.MATCH_PARENT,
+        val params = WindowManager.LayoutParams(px(PANEL_WIDTH),WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
                 WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT).apply {

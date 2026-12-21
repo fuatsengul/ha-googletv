@@ -56,10 +56,10 @@ class PanelTest {
 
     @Test fun previewsPrioritiseVisibleFocusAndRespectFloatingCamera() {
         val cameras = listOf("a", "b", "c")
-        assertEquals(listOf("a", "b"), previewIds(cameras, "offscreen", ""))
-        assertEquals(listOf("c", "a"), previewIds(cameras, "c", ""))
-        assertEquals(listOf("b"), previewIds(cameras, "a", "a"))
-        assertEquals(listOf("c"), previewIds(cameras, "c", "other"))
-        assertTrue(previewIds(listOf("a"), null, "a").isEmpty())
+        assertEquals(listOf("a", "b"), previewIds(cameras, "offscreen", emptySet()))
+        assertEquals(listOf("c", "a"), previewIds(cameras, "c", emptySet()))
+        assertEquals(listOf("b"), previewIds(cameras, "a", setOf("a")))
+        assertEquals(listOf("c"), previewIds(cameras, "c", setOf("other")))
+        assertTrue(previewIds(listOf("a"), null, setOf("a")).isEmpty())
     }
 }
